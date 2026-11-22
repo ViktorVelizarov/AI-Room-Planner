@@ -7,17 +7,28 @@ import {
   type FurnitureItem,
   type FurnitureLabel,
 } from "./furniture";
-import { roomSizeSchema, type RoomSize } from "./room";
+import { roomSizeSchema } from "./room";
+import { ROOM_SHAPES, roomShapeSchema, shapeProblems, type Room } from "./room-shape";
 
 /**
- * The room as the rest of the app sees it: its size and the furniture in it. The 3D builder and
- * the layout generator both start from this, and need nothing else.
+ * A room: its size, and its shape if it is not a rectangle (US-30). The walls of the shape have to fit
+ * the width and the length, which is checked once both are known to be valid.
+ */
+export const roomSchema = roomSizeSchema.extend({ shape: roomShapeSchema.optional() }).superRefine((room, context) => {
+  for (const { wall, message } of shapeProblems(room)) {
+    context.addIssue({ code: "custom", path: ["shape", "walls_m", wall], message });
+  }
+});
+
+/**
+ * The room as the rest of the app sees it: its size and shape, and the furniture in it. The 3D builder
+ * and the layout generator both start from this, and need nothing else.
  *
  * It has no positions. A piece is identified by its place in `furniture`, which does not change
  * once the description is made, so a layout can say "piece 3" and everyone means the same piece.
  */
 export const roomDescriptionSchema = z.object({
-  room: roomSizeSchema,
+  room: roomSchema,
   furniture: z.array(furnitureItemSchema).min(1),
 });
 
@@ -102,6 +113,18 @@ function describeItemIssue(issue: Issue, input: unknown, index: number, field: s
   }
 }
 
+/** What is wrong with the shape of the room, in a sentence. A wall that does not fit the room already has its sentence. */
+function describeShapeIssue(issue: Issue, input: unknown): string {
+  if (issue.code === "custom") return issue.message;
+  const [, , part, wall] = issue.path;
+  const shapes = ROOM_SHAPES.filter((kind) => kind !== "rectangle").join(", ");
+  if (part === "walls_m" && typeof wall === "string") {
+    return describeNumber(issue, valueAt(input, issue.path), `Wall ${wall.toUpperCase()} of the room`, "m");
+  }
+  if (part === "walls_m") return "The room shape must have the length of each of its walls, in metres.";
+  return `The room shape must be an object with a kind (one of: ${shapes}) and the length of its walls; a rectangle has no shape.`;
+}
+
 /** Says in a sentence what one problem found by the schema means, using the input to tell "missing" from "wrong". */
 function describeIssue(issue: Issue, input: unknown): string {
   const [section, index, field] = issue.path;
@@ -119,6 +142,7 @@ function describeIssue(issue: Issue, input: unknown): string {
         ? "The room size is missing."
         : "The room size must be an object with a width, a length and a height.";
     }
+    if (index === "shape") return describeShapeIssue(issue, input);
     const name = DIMENSION_NAMES[String(index)] ?? String(index);
     return describeNumber(issue, value, `The room ${name}`, "m");
   }
@@ -162,7 +186,7 @@ export function parseRoomDescription(input: unknown): RoomDescriptionResult {
  * The description is a snapshot, so changing the list afterwards does not change it.
  */
 export function createRoomDescription(
-  room: Partial<RoomSize> | null | undefined,
+  room: Partial<Room> | null | undefined,
   furniture: readonly Partial<FurnitureItem>[] | null | undefined,
 ): RoomDescriptionResult {
   return parseRoomDescription({ room, furniture });

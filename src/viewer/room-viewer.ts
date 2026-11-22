@@ -1,6 +1,6 @@
 import { Box3, PerspectiveCamera, WebGLRenderer, type Object3D } from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
-import type { RoomSize } from "../shared/room";
+import type { Room } from "../shared/room-shape";
 import {
   FIELD_OF_VIEW,
   clampTarget,
@@ -41,14 +41,14 @@ export type RoomViewerOptions = {
 };
 
 /**
- * Shows an empty room of the given size in the container, which should have a size of its own,
+ * Shows an empty room of the given size and shape in the container, which should have a size of its own,
  * and the furniture that `showFurniture` is given. Dragging turns the room, scrolling or pinching
  * zooms, and dragging with the right button or with two fingers moves the view. The room is drawn
  * only when something changes.
  *
  * Throws if the browser cannot make a WebGL context. Nothing has been added to the page then.
  */
-export function createRoomViewer(container: HTMLElement, room: RoomSize, options: RoomViewerOptions = {}): RoomViewer {
+export function createRoomViewer(container: HTMLElement, room: Room, options: RoomViewerOptions = {}): RoomViewer {
   const loadModel = options.loadModel ?? loadModelIfAny;
   const renderer = new WebGLRenderer({ antialias: true, alpha: true });
   const canvas = renderer.domElement;

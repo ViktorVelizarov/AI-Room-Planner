@@ -1,4 +1,4 @@
-/** Longest side, in pixels, of a photo sent for analysis. The model benchmark used the same size. */
+/** Longest side, in pixels, of a photo sent for analysis. The model benchmark used the same size, which is also the longest side that Claude reads. */
 export const MAX_PHOTO_SIDE = 1568;
 
 const JPEG_QUALITY = 0.92;
@@ -14,7 +14,7 @@ export function fitWithin(width: number, height: number, max = MAX_PHOTO_SIDE) {
 
 /**
  * Shrinks a photo for upload and saves it as a JPEG. A phone photo of several MB becomes a few
- * hundred KB, so five of them stay well under the request size Gemini accepts. Runs in the
+ * hundred KB, so five of them stay well under the request size Claude accepts. Runs in the
  * browser. Rejects if the file cannot be decoded as an image.
  */
 export async function preparePhoto(file: File): Promise<File> {

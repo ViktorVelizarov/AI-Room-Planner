@@ -1,6 +1,6 @@
 # AI Room Layout Generator
 
-Upload photos of your room, let AI find the furniture, and see new layouts in a 3D room. Built with Next.js, TypeScript and Gemini.
+Upload photos of your room, let AI find the furniture, and see new layouts in a 3D room. Built with Next.js, TypeScript, Claude (finds the furniture) and Gemini (makes the layouts).
 
 ## Setup
 
@@ -11,7 +11,7 @@ npm install
 npm run dev
 ```
 
-Before using any AI feature, copy `.env.example` to `.env.local` and put your Gemini API key in it.
+Before using any AI feature, copy `.env.example` to `.env.local` and put your API keys in it: the Anthropic key (`ANTHROPIC_API_KEY`) for finding the furniture in photos, and the Gemini key (`GEMINI_API_KEY`) for the layouts.
 
 Open <http://localhost:3000>. The upload page should load without errors.
 
@@ -24,13 +24,14 @@ Open <http://localhost:3000>. The upload page should load without errors.
 | `npm start` | Serve the production build |
 | `npm run lint` | Run ESLint |
 | `npm test` | Run the unit tests (no network or API key needed) |
-| `npm run detect -- <photos>` | Send room photos to the furniture detector and print the result, one call per photo. Needs `GEMINI_API_KEY`; every call is paid |
+| `npm run detect -- <photos>` | Send room photos to the furniture detector and print the result, one call per photo. Needs `ANTHROPIC_API_KEY`; every call is paid |
 | `npm run detect -- --room <photos>` | The same, but all photos are one room: a single call and one list, as the app does it |
 | `npm run overlaps` | Try the ways of keeping furniture from overlapping on sample rooms and random layouts and print the tables of `docs/overlap-avoidance.md`. About half a minute, no AI call |
 | `npm run layout` | Ask the AI for a layout of a sample living room and print where each piece goes, as the app does it. Needs `GEMINI_API_KEY`; every call is paid (one, or two if the first answer cannot be used) |
 | `npm run layout -- room.json` | The same for your own room: a file with the "Room description (JSON)" of the 3D room step |
 | `npm run layout -- --prompt` | Print the instructions that are sent to the AI and stop. No call, no cost |
 | `npm run layout -- --demo` | No call: make believe that the AI made the "flawed" layout of the overlap research, to see how the app fixes it |
+| `npm run layout -- --shape l` | The sample room as an L (or `t`, `u`, `angled`), with the walls the room size step starts that shape with. The same paid calls as the rectangle; add `--prompt` to see what is sent without a call |
 
 ## Project structure
 
@@ -51,11 +52,15 @@ Open <http://localhost:3000>. The upload page should load without errors.
 
 ## Furniture detection
 
-`detectFurniture(images)` in `src/ai/` sends the photos of one room to Gemini in a single call and returns the furniture it found, with a piece that appears in several photos listed once: type (one of 15 supported labels), size in cm (width, depth, height), main colour and main material. It never returns positions; those come from the layout step later.
+`detectFurniture(images)` in `src/ai/` sends the photos of one room to Claude Opus 5.5 in a single call and returns the furniture it found, with a piece that appears in several photos listed once: type (one of 15 supported labels), size in cm (width, depth, height), main colour and main material. It never returns positions; those come from the layout step later.
 
 - The answer is validated against a schema. If it is invalid or incomplete, the model is asked once more; if the second answer is also invalid, a `DetectionError` is thrown and no data is used.
 - Things the model labels `other` (not a supported type) are left out of the result.
 - Errors from the call itself (no network, bad key) are not retried.
+- **The model** is Claude Opus 5.5 (`claude-opus-5-5`), chosen in the model comparison (US-04): as accurate as Gemini 4 Argon on 100 room photos (a typical size error of 13.0% against 12.4%, with almost the same 95% range), but 4.5 s a photo against 54.4 s, at about the same price (about $0.015 a photo). `CLAUDE_MODEL` can name another model without a change of code. The call is in `src/ai/claude.ts`.
+- **The request** is the one the benchmark sent (`detect_furniture.py`): every photo, then the prompt (`src/ai/prompt.ts`), with the answer held to the JSON schema of the detection (`output_config.format`), `max_tokens` 16000 (Claude Opus 5.5 always thinks, and the thinking comes out of it) and every other setting at its default. The SDK's own retries are off and a call has 60 s, so one call is one paid request.
+- **The schema has no size limits.** Claude does not accept `minimum` and `maximum` in a schema, so the 0.1 to 1000 cm of a size is left out of what Claude is sent and checked on the answer instead: a size outside it makes the answer invalid, and the model is asked once more.
+- **A refusal or a cut-off answer** has no usable text, so it is an invalid answer like any other: the model is asked once more, and the reason (`refusal`, `max_tokens`) is in the server log. No other model answers in its place.
 
 ## Furniture models
 
@@ -85,11 +90,33 @@ The room description is the one piece of data the rest of the app builds on: the
 ```
 
 - The room is in metres, with the same limits as the size form: width and length 1 to 20, height 2 to 5. A piece is in cm, 0.1 to 1000. `label` is one of the 15 supported types, `material` one of the 7 materials, and `color` any text that is not empty.
+- A room that is not a rectangle also has a `shape` (US-30, "Room shapes" below): `"shape": { "kind": "l_shape", "walls_m": { "b": 2, "c": 1.6 } }`. `width_m` and `length_m` are then its overall size. A rectangle has no `shape`, so its description is the same as before rooms had shapes.
 - There must be at least one piece of furniture.
 - There are no positions. A piece is identified by its place in `furniture`, which does not change once the description is made, so a layout can refer to "piece 3". Two identical chairs are two entries.
 - `createRoomDescription(room, furniture)` and `parseRoomDescription(input)` in `src/shared/room-description.ts` are the way to get a `RoomDescription`. Both return `{ ok: true, description }` or `{ ok: false, problems }`, and never throw. `problems` are plain sentences that say what is missing or wrong, such as `Furniture item 2 (Sofa): the depth is missing.` or `The furniture list is empty. Add at least one piece of furniture.`; every problem is listed, not only the first.
 - `parseRoomDescription` takes anything, such as JSON that was saved or sent in a request, so the server can check a description it receives instead of trusting the browser. It returns a clean copy with only the fields above. The schema itself is `roomDescriptionSchema`.
 - The 3D room step shows the description as JSON (`RoomDescriptionView`), folded away below the 3D view. It is the debug view.
+
+## Room shapes
+
+A room can be one of five shapes (US-30): a rectangle, an L-shape, a T-shape, a U-shape or a rectangle with an angled corner. The user chooses the shape at the top of the room size step, enters the overall width and length as before, and for any shape but the rectangle the length of two or three of its walls. The code is in `src/shared/room-shape.ts`.
+
+| Shape | What is not floor | Walls the user types |
+| --- | --- | --- |
+| Rectangle | nothing | none (width and length) |
+| L-shape | the back right corner | B and C, the two inner walls |
+| T-shape | the two front corners, beside a narrower part that reaches to the front | B (the side of the wide part), C (the inner wall on the right) and E (the front of the narrow part) |
+| U-shape | a gap in the middle of the back | A (the back of the left part), B and C (the depth and the width of the gap) |
+| Angled corner | the back right corner, behind a slanted wall | A and C, the straight parts of the back and right walls |
+
+- **Walls.** Seen from above with the back at the top, the walls are lettered clockwise from the back left corner: A is the back wall that starts there. The walls the user types, with the width and the length, fix every corner, so the other walls follow from them and the walls always meet. A wall is 0.1 to 20 m, and one that does not fit the room gets a message at that wall saying how long it may be at most ("Wall C must be at most 3.9 m, because the room is 4 m wide."), shown as the size messages are.
+- **The form.** The shapes are a group of radio buttons (arrow keys choose one). The fields of the walls are between the length and the height, each with a few words on where its wall is. A shape that is chosen for the first time starts with walls that fit the size typed, rounded to 10 cm, and a shape chosen again keeps the walls typed for it. The outline draws the shape, with the letter and the length of every wall next to it, outside the room. A label that would cover another one, or a line of the outline, is slid along its wall until it does not; in a U only about 1.5 m wide the gap is too narrow in the drawing for the labels of its walls to fit. The outline keeps drawing the last room that can be while the walls typed do not fit. The Back and Continue buttons keep the focus where it is when they are pressed, so that a message that appears as a field is left cannot push them down between the press and the release and lose the click (this happened on a phone with the size fields too).
+- **The data.** `shape` holds the kind and only the walls that the user types (`roomShapeSchema`), and `width_m` and `length_m` are the overall size, so the axes of the 3D room and of a layout are the same as in a rectangle: the origin is the middle of the overall rectangle. `roomCorners`, `roomWalls`, `floorArea`, `notFloor` (the parts of the rectangle that are not floor, as convex polygons) and `floorParts` (the biggest boxes that are all floor) are worked out from them.
+- **3D room.** The floor is cut to the shape (a `ShapeGeometry`), every wall of the shape is a wall of the room, named by its letter (`wall-a` and so on; a rectangle keeps `wall-back` and the others), facing into the room and drawn on that side only, and the lines on the floor are every metre from the back left corner, on the floor only. The camera frames the overall rectangle. The rows that show the furniture before a layout go round the part that is not floor, and a piece that they would put past the front wall goes to the nearest free place on the floor instead, if there is one: rows waste the floor beside a narrow part, and a piece outside a T would look like a mistake. Only furniture that does not fit at all stays past the front wall, as in a rectangle.
+- **The checks of a layout.** A piece goes through a wall when it is out of the overall rectangle, as before, or when it is in a part that is not floor (`outsideRoom`, with `intoPolygon`, the separating axis test against a convex polygon). For the fixing, those parts reach far out past the outer walls (`notFloorAround`), so that the shortest way out of one is always into the room, and they push a piece back like furniture that cannot move (`pullInside` in `layout-fix.ts`); the search for a free place uses the same check. A rug has to be on the floor too. In a room that is not a rectangle a piece may fit one way round only, like a long rug that fits across the wide part of a T and nowhere along it, so there `fixLayout` tries once more with every piece that fits nowhere the way it is turned turned a quarter (`turnedToFit`). A rectangle is checked and fixed exactly as before.
+- **Too full.** How full a room is, is measured against its floor, not its overall size, and a piece that fits the overall rectangle but no part of the floor is refused before the AI is asked: "Bed (item 1) does not fit anywhere in the room, so no layout is possible. Check the size and the shape of the room, and the size of the piece." The limits of 60% and 70% are the ones of the rectangles of the research; they were not measured for shapes.
+- **The AI.** The prompt of a shaped room says the shape, the overall rectangle that gives the axes, where the part that is not floor is in the numbers of the answer, and every wall with where it is, how long it is and the `rotation_deg` of a piece with its back to it. Its first rule keeps every piece off the part that is not floor. A rectangle's prompt is word for word what it was. No real call has been made with a shaped room yet: `npm run layout -- --shape l` makes one set.
+- **Tests.** `room-shape.test.ts` (corners worked out by hand, areas, and random points that are on the floor exactly when they are in no part that is not floor), `layout-fix-shapes.test.ts` (random layouts in an L, a T, a U, an angled corner and two fuller rooms, every layout that `fixLayout` calls fine checked again with exact areas and with a test of its own that the corners are on the floor, no corner of the room is inside a piece and no wall crosses one), and tests in the files of the room description, the footprint check, the layout checks, the prompt, the 3D room, the rows, the outline, the form, the 3D view and the page.
 
 ## 3D room
 
@@ -139,15 +166,17 @@ US-18 is research: how to stop a layout from putting a piece of furniture in ano
 - **Loading, and the limit.** While the layouts are made the button says "Generating…" with a spinner, and the page says that it can take a minute or two. Each call has a deadline of its own, 120 s by default (`GEMINI_LAYOUT_TIMEOUT_S`): on the first real runs two of three layout calls did not finish in 60 s, and Gemini answered `504 DEADLINE_EXCEEDED`, since the SDK sends the timeout to the server as its deadline. A call that runs out of time fails that style with `timed_out` ("The AI took too long to make the Cosy layout"), which is not told as the service being down, and is not retried, since it would take as long again. The browser gives up after 10 minutes, which only keeps a request from hanging: two rounds of up to two calls of 150 s at most each fit in that. Every call to the model counts towards the session's limit, so a click makes **three calls at least**, one for each style, and more if an answer cannot be used (2 for that style) or a layout has to be made again (1 or 2 more). With the default limit of 10 calls a session has room for about two clicks after a detection: raise `AI_CALL_LIMIT` for more. A style that runs into the limit while the others are made fails with `limit_reached`, and the layouts that were made are kept. The page shows how many calls have been used.
 - **The layouts stay** while the user goes between the steps, and a request that is on its way goes on. They are dropped when what they were made for changes, which is the types and sizes of the furniture and the floor of the room (`layoutKey` in `src/shared/layout.ts`), since they would no longer fit. A change of colour, material or height keeps them, because a layout does not depend on them. A request that fails changes nothing, and a new set of three replaces the old and shows its first layout, while one style made again leaves what is shown as it is. The layouts, and which one is shown, belong to the 3D room step (`Room3DStep`, `src/components/room-3d-step.tsx`), which holds them for the box and the 3D view; the page gives that step a `key` made from `layoutKey`, so a new step starts, with no layouts, when the key changes. A layout is never shown for furniture it was not made for, and an answer that was still on its way is lost with the old step.
 - **At most 40 pieces** (`MAX_LAYOUT_PIECES`): a room has far fewer, and the work of fixing grows with the square of the number.
-- **Trying it.** `npm run layout` makes the three layouts of a sample room with real, paid calls (three, or more) and prints each with a check of it and how many of its pieces are in a place of their own. `npm run layout -- --style cosy` makes one style only, `-- room.json` uses your own room, `-- --prompt` prints what is sent to the AI for each style without calling it, and `-- --demo` shows the fixing on the "flawed" layout of the overlap research, also without a call.
+- **Trying it.** `npm run layout` makes the three layouts of a sample room with real, paid calls (three, or more) and prints each with a check of it and how many of its pieces are in a place of their own. `npm run layout -- --style cosy` makes one style only, `-- room.json` uses your own room, `-- --shape l` (or `t`, `u`, `angled`) makes the sample room that shape, `-- --prompt` prints what is sent to the AI for each style without calling it, and `-- --demo` shows the fixing on the "flawed" layout of the overlap research, also without a call.
 - **Tests.** The checks and the fixing are unit tests (`layout.test.ts`, `layout-fix.test.ts`, `layout-styles.test.ts` and `layouts-request.test.ts` in `src/shared/`), and `layout-fix-random.test.ts` looks again at what the fixing calls fine, on random answers, with checks of its own. A crowded bedroom, for that and for the tests of a layout that cannot be fixed, is in `src/test/crowded-room.ts`. The prompt, the check of the answer, the retry and the three styles with a fake model (`src/ai/`, `layouts.test.ts` for the three at once, with how many pieces differ in each layout controlled exactly) are unit tests as well, and so are the endpoint and the client with fakes (`layout-handler.test.ts`, `layout-client.test.ts`) and the page (`layout-generator.test.tsx`, `room-3d-view.test.tsx`, `room-planner.test.tsx`). No test calls the real AI.
 
 ## Environment variables
 
 | Name | Required | Description |
 | --- | --- | --- |
-| `GEMINI_API_KEY` | Yes | Gemini API key. Server-side only; never expose it to the browser |
-| `GEMINI_MODEL` | No | Gemini model name (default `gemini-3.1-pro-preview`) |
+| `ANTHROPIC_API_KEY` | Yes | Anthropic API key, for finding the furniture in photos. Server-side only; never expose it to the browser |
+| `CLAUDE_MODEL` | No | Claude model name for finding the furniture (default `claude-opus-5-5`) |
+| `GEMINI_API_KEY` | Yes | Gemini API key, for the layouts. Server-side only; never expose it to the browser |
+| `GEMINI_MODEL` | No | Gemini model name for the layouts (default `gemini-3.1-pro-preview`) |
 | `AI_CALL_LIMIT` | No | AI calls one browser session may make (default `10`). `0` turns AI calls off |
 | `GEMINI_LAYOUT_TIMEOUT_S` | No | How long one layout call may take, in seconds (default `120`, from `10` to `150`; anything else is the default). Detection has 60 s. A call that runs out of time is a `timed_out`, and is not retried |
 
@@ -155,11 +184,11 @@ Secrets live in `.env.local`, which is git-ignored.
 
 ## API
 
-The browser never talks to Gemini. Every AI call goes through a route on this server, which holds the API key.
+The browser never talks to Claude or Gemini. Every AI call goes through a route on this server, which holds the API keys.
 
 ### `POST /api/detect`
 
-Send the photos of one room as form data, one `photo` field for each: 1 to 5 JPG, PNG or WebP photos, up to 10 MB each and 14 MB together. They are analysed in one AI call. The answer is the furniture found, plus how many AI calls the session has used. The page shrinks every photo to 1568 px before sending, which keeps a request far below the 20 MB Gemini accepts:
+Send the photos of one room as form data, one `photo` field for each: 1 to 5 JPG, PNG or WebP photos, up to 10 MB each and 14 MB together. They are analysed in one AI call. The answer is the furniture found, plus how many AI calls the session has used. The page shrinks every photo to 1568 px before sending, which keeps a request far below the 32 MB Claude accepts:
 
 ```json
 {
@@ -175,10 +204,10 @@ A failure has the form `{ "error": { "code", "message" }, "calls": { "used", "li
 | --- | --- | --- |
 | 400 | `invalid_photo` | No photo, more than 5, an unsupported type, or an empty file |
 | 413 | `photo_too_large` | A photo over 10 MB, or more than 14 MB in total |
-| 429 | `limit_reached` | The session has used all its AI calls. Nothing was sent to Gemini |
+| 429 | `limit_reached` | The session has used all its AI calls. Nothing was sent to Claude |
 | 500 | `server_misconfigured` | No API key on the server |
-| 502 | `invalid_answer` | Gemini's answer was invalid twice in a row |
-| 503 | `ai_unavailable` | The call to Gemini failed (network, quota, outage) |
+| 502 | `invalid_answer` | Claude's answer was invalid twice in a row |
+| 503 | `ai_unavailable` | The call to Claude failed (network, quota, outage) |
 
 ### `POST /api/layout`
 
@@ -224,8 +253,8 @@ The `code` of a style that has no layout is `invalid_answer`, `layout_has_overla
 
 Each browser session may make 10 AI calls (change it with `AI_CALL_LIMIT`).
 
-- Every call to Gemini counts, including a retry: a detection or a layout whose first answer was invalid uses 2. All the photos of a room go in one call, so five photos cost the same as one, and a layout is one call for the whole room: a set of three layouts is three calls at least, one for each style. A call is counted before it is sent, so one that fails still counts. A layout that is refused before the AI is asked (a room that is too full) does not count.
-- When the limit is reached the server answers `429` and sends nothing to Gemini. If the limit runs out between a first call and its retry, the retry is not sent.
+- Every call to Claude or Gemini counts (they share one count), including a retry: a detection or a layout whose first answer was invalid uses 2. All the photos of a room go in one call, so five photos cost the same as one, and a layout is one call for the whole room: a set of three layouts is three calls at least, one for each style. A call is counted before it is sent, so one that fails still counts. A layout that is refused before the AI is asked (a room that is too full) does not count.
+- When the limit is reached the server answers `429` and sends nothing to the AI. If the limit runs out between a first call and its retry, the retry is not sent.
 - The count lives in an HttpOnly cookie (`ai_calls`) that ends with the browser session. It protects against accidents, such as a bug that loops or heavy use by one person. It does not stop someone who deletes the cookie, and requests sent in parallel can overshoot by a call or two.
 
-The real safety net is a spend cap on the Google project that owns the API key. In [Google AI Studio](https://aistudio.google.com/spend) open the Spend page, choose **Monthly spend cap**, then **Edit spend cap** and enter a monthly limit (you need the project editor, owner or admin role). Google marks this feature as experimental and enforces it with a delay of up to about 10 minutes, so treat it as a soft cap. See the [Gemini API billing docs](https://ai.google.dev/gemini-api/docs/billing).
+The real safety net is a spend cap at each provider, one for the Claude key and one for the Gemini key. For Claude, set a spend limit on the organization that owns the key in the [Anthropic Console](https://platform.claude.com). For Gemini, the cap is on the Google project that owns the key: in [Google AI Studio](https://aistudio.google.com/spend) open the Spend page, choose **Monthly spend cap**, then **Edit spend cap** and enter a monthly limit (you need the project editor, owner or admin role). Google marks this feature as experimental and enforces it with a delay of up to about 10 minutes, so treat it as a soft cap. See the [Gemini API billing docs](https://ai.google.dev/gemini-api/docs/billing).

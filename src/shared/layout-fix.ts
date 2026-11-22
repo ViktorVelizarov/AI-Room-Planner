@@ -1,7 +1,7 @@
-import { footprintBounds, outsideRoom, overlap, type Footprint } from "./footprint";
+import { footprintBounds, intoPolygon, notFloorAround, outsideRoom, overlap, type Footprint } from "./footprint";
 import type { FurnitureItem } from "./furniture";
-import { describePiece, footprintOf, isRug, normaliseRotation, type Pose } from "./layout";
-import type { RoomSize } from "./room";
+import { describePiece, fitsAcrossAlong, footprintOf, isRug, normaliseRotation, type Pose } from "./layout";
+import type { Floor } from "./room-shape";
 
 /**
  * Checking a layout, and fixing what is wrong with it in code. This is the way chosen in the
@@ -14,8 +14,8 @@ import type { RoomSize } from "./room";
 
 /** What a layout needs to know about a piece of the list: what it is and how big. */
 export type Piece = Pick<FurnitureItem, "label" | "width_cm" | "depth_cm">;
-/** The floor of the room. */
-export type Floor = Pick<RoomSize, "width_m" | "length_m">;
+/** The floor of the room: its overall size, and its shape if it is not a rectangle (US-30). */
+export type { Floor };
 
 /** The gaps that fixing aims for, in metres, so that pieces are not just touching. The prompt asks the AI for more; this is what the code insists on. */
 export const FIX_PIECE_GAP_M = 0.03;
@@ -71,6 +71,24 @@ function shiftInside(foot: Footprint, room: Floor, wallGap: number): { x: number
   return { x: along(minX, maxX, room.width_m / 2 - wallGap), z: along(minZ, maxZ, room.length_m / 2 - wallGap) };
 }
 
+/**
+ * How far a footprint has to move to be inside the walls: back between the outer walls, and then out of
+ * any part of the room that is not floor (US-30) by the shortest way, which is into the room. In a
+ * rectangle it is only the first. A piece that cannot be in the room anywhere near may be moved to and
+ * fro; what pushing leaves wrong is for the search for a free place.
+ */
+function pullInside(foot: Footprint, room: Floor, wallGap: number): { x: number; z: number } {
+  const shift = shiftInside(foot, room, wallGap);
+  for (const part of notFloorAround(room)) {
+    const into = intoPolygon({ ...foot, x_m: foot.x_m + shift.x, z_m: foot.z_m + shift.z }, part, wallGap);
+    if (into) {
+      shift.x += into.x * into.depth;
+      shift.z += into.z * into.depth;
+    }
+  }
+  return shift;
+}
+
 export type RepairOptions = { gap?: number; wallGap?: number; rounds?: number };
 
 /**
@@ -86,7 +104,7 @@ export function repair(pieces: readonly Piece[], poses: readonly Pose[], room: F
   for (let round = 0; round < rounds; round++) {
     let changed = false;
     moved.forEach((pose, index) => {
-      const shift = shiftInside(footprintOf(pieces[index], pose), room, wallGap);
+      const shift = pullInside(footprintOf(pieces[index], pose), room, wallGap);
       if (shift.x !== 0 || shift.z !== 0) {
         pose.x_m += shift.x;
         pose.z_m += shift.z;
@@ -136,6 +154,8 @@ export function placeNearest(pieces: readonly Piece[], poses: readonly Pose[], r
     if (Math.abs(pose.x_m) > room.width_m / 2 || Math.abs(pose.z_m) > room.length_m / 2) return false;
     const foot = footprintOf(pieces[index], pose);
     if (outsideRoom(foot, room, wallGap) > 0) return false;
+    // A rug only has to be in the room: the other pieces may stand on it.
+    if (isRug(pieces[index])) return true;
     return standing.every((other) => {
       const near = reach[index] + reach[other] + Math.SQRT2 * gap;
       if ((pose.x_m - placed[other].x_m) ** 2 + (pose.z_m - placed[other].z_m) ** 2 >= near * near) return true;
@@ -172,9 +192,15 @@ export function placeNearest(pieces: readonly Piece[], poses: readonly Pose[], r
   const order = pieces.map((_, index) => index).sort((a, b) => pieces[b].width_cm * pieces[b].depth_cm - pieces[a].width_cm * pieces[a].depth_cm);
   for (const index of order) {
     if (isRug(pieces[index])) {
-      const shift = shiftInside(footprintOf(pieces[index], placed[index]), room, wallGap);
+      const shift = pullInside(footprintOf(pieces[index], placed[index]), room, wallGap);
       placed[index].x_m += shift.x;
       placed[index].z_m += shift.z;
+      // In a rectangle that is always enough. Out of a part of a room that is not floor, a pull can take a
+      // rug through an outer wall, and then it goes to the nearest place where it is in the room.
+      if (room.shape && outsideRoom(footprintOf(pieces[index], placed[index]), room, wallGap) > 0) {
+        const found = nearest(index);
+        if (found) placed[index] = { ...placed[index], x_m: placed[index].x_m + found.dx * step, z_m: placed[index].z_m + found.dz * step };
+      }
       continue;
     }
     const found = nearest(index);
@@ -236,6 +262,22 @@ const squared = (poses: readonly Pose[]): Pose[] =>
   poses.map((pose) => ({ ...pose, rotation_deg: normaliseRotation(Math.round(pose.rotation_deg / 90) * 90) }));
 
 /**
+ * The layout, made square, with every piece that fits nowhere in the room the way it is turned turned a
+ * quarter more (US-30). In a room that is not a rectangle a piece may fit one way round only: a long rug
+ * fits in the wide part of a T across it, and nowhere along it. A piece that fits neither way round is
+ * refused before a layout is asked for (`whyNoLayoutIsPossible`).
+ */
+function turnedToFit(pieces: readonly Piece[], poses: readonly Pose[], room: Floor): Pose[] {
+  return squared(poses).map((pose, index) => {
+    const [width, depth] = [pieces[index].width_cm / 100, pieces[index].depth_cm / 100];
+    const sideways = pose.rotation_deg % 180 !== 0;
+    const [across, along] = sideways ? [depth, width] : [width, depth];
+    if (fitsAcrossAlong(room, across, along)) return pose;
+    return { ...pose, rotation_deg: normaliseRotation(pose.rotation_deg + 90) };
+  });
+}
+
+/**
  * Makes a layout fine, if it can be made so, in at most `FIX_ATTEMPTS` (3) attempts. A layout that is
  * fine already is left exactly as it is, with no attempt made. Otherwise the first attempt repairs it,
  * and what repair leaves wrong goes to the search for free places, aiming for gaps of 3 cm to pieces
@@ -244,8 +286,10 @@ const squared = (poses: readonly Pose[]): Pose[] =>
  * than one at a quarter turn, so an attempt that fails with the turns as they were given is made once
  * more with every turn made the nearest quarter turn, before the next attempt asks for smaller gaps:
  * that is the one thing here that turns a piece, and it is only done in an attempt in which the turns
- * as they were given did not work. The first attempt that makes the layout fine is the one that is
- * used. If none does, the result is not fine, and is the try with the fewest problems, which is not
+ * as they were given did not work. In a room that is not a rectangle (US-30) a piece may fit one way
+ * round only, so there an attempt that still fails is made once more with every piece that fits
+ * nowhere the way it is turned turned a quarter more (`turnedToFit`). The first attempt that makes the
+ * layout fine is the one that is used. If none does, the result is not fine, and is the try with the fewest problems, which is not
  * to be shown.
  */
 export function fixLayout(pieces: readonly Piece[], poses: readonly Pose[], room: Floor): FixResult {
@@ -255,6 +299,11 @@ export function fixLayout(pieces: readonly Piece[], poses: readonly Pose[], room
   let best: { result: Pose[]; problems: number } | null = null;
   const starts = [given];
   if (squared(given).some((pose, index) => pose.rotation_deg !== given[index].rotation_deg)) starts.push(squared(given));
+  // In a room that is not a rectangle, also with the pieces that fit only the other way round turned so (US-30).
+  if (room.shape) {
+    const turned = turnedToFit(pieces, given, room);
+    if (turned.some((pose, index) => pose.rotation_deg !== starts.at(-1)![index].rotation_deg)) starts.push(turned);
+  }
   for (let attempt = 1; attempt <= FIX_ATTEMPTS; attempt++) {
     const gaps = ATTEMPT_GAPS[attempt - 1];
     for (const start of starts) {

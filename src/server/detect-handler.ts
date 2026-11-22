@@ -3,7 +3,7 @@ import {
   DetectionError,
   MissingApiKeyError,
   detectFurniture,
-  generateWithGemini,
+  generateWithClaude,
   type GenerateFn,
 } from "../ai";
 import type { ApiErrorCode, ApiFailure, DetectResponse } from "../shared/api";
@@ -33,7 +33,7 @@ type Options = {
  * the user; details (provider errors, keys) stay in the server log.
  */
 export function createDetectHandler({
-  generate = generateWithGemini,
+  generate = generateWithClaude,
   getLimit = getCallLimit,
 }: Options = {}) {
   return async function POST(request: Request): Promise<Response> {

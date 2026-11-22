@@ -291,7 +291,7 @@ describe("POST /api/detect", () => {
     });
 
     it("says only that the server is not set up when the API key is missing", async () => {
-      const generate = vi.fn<GenerateFn>().mockRejectedValue(new MissingApiKeyError());
+      const generate = vi.fn<GenerateFn>().mockRejectedValue(new MissingApiKeyError("GEMINI_API_KEY"));
       const POST = createDetectHandler({ generate, getLimit: () => 10 });
 
       const res = await POST(requestWith(jpeg()));
@@ -300,6 +300,18 @@ describe("POST /api/detect", () => {
       expect(res.status).toBe(500);
       expect(text).toContain("server_misconfigured");
       expect(text).not.toContain("GEMINI_API_KEY");
+    });
+
+    it("does not give away the name of Claude's key either", async () => {
+      const generate = vi.fn<GenerateFn>().mockRejectedValue(new MissingApiKeyError("ANTHROPIC_API_KEY"));
+      const POST = createDetectHandler({ generate, getLimit: () => 10 });
+
+      const res = await POST(requestWith(jpeg()));
+      const text = await res.text();
+
+      expect(res.status).toBe(500);
+      expect(text).toContain("server_misconfigured");
+      expect(text).not.toContain("ANTHROPIC_API_KEY");
     });
   });
 });

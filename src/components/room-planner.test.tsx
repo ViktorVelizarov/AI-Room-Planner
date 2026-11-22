@@ -1431,3 +1431,65 @@ describe("RoomPlanner: the layouts (US-21)", () => {
     expect(inThe3dRoom(step).queryByRole("list")).toBeNull();
   });
 });
+
+describe("RoomPlanner: a room that is not a rectangle (US-30)", () => {
+  const lShape = { kind: "l_shape", walls_m: { b: 1.5, c: 2 } };
+
+  /** Detects the furniture and makes the room an L of 4 x 5 m without a back right corner of 2 x 1.5 m. */
+  const toAnLShapedRoom = async () => {
+    detect.mockResolvedValue(success);
+    const view = setup();
+    await view.detectFurniture();
+    await view.user.click(screen.getByRole("button", { name: "Continue to room size" }));
+    await view.user.click(screen.getByRole("radio", { name: "L-shape" }));
+    await view.enter("Wall B (m)", "1.5");
+    await view.enter("Wall C (m)", "2");
+    await view.user.click(screen.getByRole("button", { name: "Continue" }));
+    return view;
+  };
+
+  it("shows the shape, the overall size and the floor in the next step", async () => {
+    const { step, currentStep } = await toAnLShapedRoom();
+
+    expect(currentStep()).toContain("Your room");
+    expect(within(step("Your room")!).getByText("L-shape, 4 × 5 m overall, 17 m² of floor, 2.5 m high")).toBeTruthy();
+  });
+
+  it("puts the shape in the room description, and makes the 3D room of that shape", async () => {
+    const { user, step } = await toAnLShapedRoom();
+
+    await open3dRoom(user);
+
+    const json = within(step("3D room")!).getByRole("region", { name: "Room description JSON" }).textContent!;
+    expect(JSON.parse(json).room).toEqual({ width_m: 4, length_m: 5, height_m: 2.5, shape: lShape });
+    expect(createViewer).toHaveBeenCalledWith(expect.any(HTMLElement), { width_m: 4, length_m: 5, height_m: 2.5, shape: lShape });
+  });
+
+  it("asks for layouts of the room with its shape", async () => {
+    layoutRequest.mockResolvedValue({ ok: false, failure: { code: "ai_unavailable", message: "Not now.", retryable: true } } as LayoutOutcome);
+    const { user } = await toAnLShapedRoom();
+    await open3dRoom(user);
+
+    await user.click(screen.getByRole("button", { name: "Generate layouts" }));
+
+    expect(layoutRequest).toHaveBeenCalledTimes(1);
+    expect(layoutRequest.mock.calls[0][0].room).toEqual({ width_m: 4, length_m: 5, height_m: 2.5, shape: lShape });
+  });
+
+  it("still has the shape and its walls when the user goes back, and a changed wall makes a new 3D room", async () => {
+    const { user, step, enter } = await toAnLShapedRoom();
+    await open3dRoom(user);
+    await user.click(screen.getByRole("button", { name: "Back to your room" }));
+    await user.click(screen.getByRole("button", { name: "Back to room size" }));
+
+    expect((screen.getByRole("radio", { name: "L-shape" }) as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByLabelText("Wall B (m)") as HTMLInputElement).value).toBe("1.5");
+    await enter("Wall B (m)", "2.5");
+    await user.click(screen.getByRole("button", { name: "Continue" }));
+    expect(within(step("Your room")!).getByText("L-shape, 4 × 5 m overall, 15 m² of floor, 2.5 m high")).toBeTruthy();
+    await open3dRoom(user);
+
+    expect(createViewer).toHaveBeenCalledTimes(2);
+    expect(createViewer).toHaveBeenLastCalledWith(expect.any(HTMLElement), { width_m: 4, length_m: 5, height_m: 2.5, shape: { ...lShape, walls_m: { b: 2.5, c: 2 } } });
+  });
+});

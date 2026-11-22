@@ -194,7 +194,7 @@ describe("POST /api/layout", () => {
     });
 
     it("tells a style whose call says that the key is missing that the service was not available, when the other styles worked, without a word about the key", async () => {
-      const model = fakeModel({ spacious: [answerOf(BACK)], cosy: [new MissingApiKeyError()], work: [answerOf(FRONT)] });
+      const model = fakeModel({ spacious: [answerOf(BACK)], cosy: [new MissingApiKeyError("GEMINI_API_KEY")], work: [answerOf(FRONT)] });
 
       const res = await handlerFor(model)(requestWith({ description }));
       const text = await res.text();
@@ -483,7 +483,7 @@ describe("POST /api/layout", () => {
     });
 
     it("says only that the server is not set up when the API key is missing, and writes it in the log", async () => {
-      const missing = () => [new MissingApiKeyError()];
+      const missing = () => [new MissingApiKeyError("GEMINI_API_KEY")];
       const model = fakeModel({ spacious: missing(), cosy: missing(), work: missing() });
 
       const res = await handlerFor(model)(requestWith({ description }));

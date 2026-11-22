@@ -4,8 +4,8 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { DetectResponse } from "../shared/api";
 import { toEntries, type FurnitureEntry } from "../shared/furniture-list";
 import { layoutKey } from "../shared/layout";
-import type { RoomSize } from "../shared/room";
 import type { RoomDescription } from "../shared/room-description";
+import type { Room } from "../shared/room-shape";
 import { RoomAnalyzer } from "./room-analyzer";
 import { Room3DStep } from "./room-3d-step";
 import { RoomSizeForm } from "./room-size-form";
@@ -57,7 +57,8 @@ const ROOM_3D = 3;
 export function RoomPlanner() {
   const [step, setStep] = useState(PHOTOS);
   const [detected, setDetected] = useState<DetectResponse | null>(null);
-  const [roomSize, setRoomSize] = useState<RoomSize | null>(null);
+  // The size of the room, and its shape if it is not a rectangle (US-30).
+  const [roomSize, setRoomSize] = useState<Room | null>(null);
   // The furniture the user is working on: what the AI found, plus their corrections.
   const [entries, setEntries] = useState<FurnitureEntry[]>([]);
   // The size and the furniture as confirmed in the last step, which the 3D room is made from.
@@ -99,7 +100,7 @@ export function RoomPlanner() {
               Room size
             </h2>
             <p className="mt-1 text-sm text-zinc-600 dark:text-zinc-400">
-              Enter the size of your room in metres, so the 3D room matches it.
+              Choose the shape of your room and enter its size in metres, so the 3D room matches it.
             </p>
           </div>
           <RoomSizeForm

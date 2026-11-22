@@ -400,3 +400,41 @@ describe("generateLayout: a layout in a style (US-21)", () => {
     expect(generate).not.toHaveBeenCalled();
   });
 });
+
+describe("generateLayout in a room that is not a rectangle (US-30)", () => {
+  // The room of these tests without its back right corner: x from 1 to 2.5 and z from -2 to -0.5.
+  const lRoom = { ...room, shape: { kind: "l_shape" as const, walls_m: { b: 1.5, c: 1.5 } } };
+  const shaped = { room: lRoom, furniture: description.furniture };
+
+  it("tells the model the shape: the part that is not floor, and the walls", async () => {
+    const [part] = layoutRequestParts({ description: shaped });
+
+    expect(part.text).toContain("The room is L-shaped.");
+    expect(part.text).toContain("NOT FLOOR: the back right corner: x from 1.00 to 2.50 and z from -2.00 to -0.50.");
+    expect(part.text).toContain("- Wall B: x = 1.00, from z = -2.00 to -0.50, 1.5 m long.");
+  });
+
+  it("moves a piece that the model put where there is no floor onto the floor, and says so", async () => {
+    // The fine layout of the rectangle, with the TV stand in the missing corner instead of against the back wall.
+    const inCorner: Pose[] = [fine[0], fine[1], { x_m: 1.75, z_m: -1.75, rotation_deg: 0 }, fine[3]];
+    const generate = vi.fn<GenerateLayoutFn>().mockResolvedValue(answerFor(inCorner));
+
+    const result = await generateLayout(shaped, generate);
+
+    expect(generate).toHaveBeenCalledTimes(1);
+    expect(result.adjusted).toEqual([2]);
+    expect(isValid(findProblems(shaped.furniture, result.poses, lRoom))).toBe(true);
+    expect(result.poses.slice(0, 2)).toEqual(inCorner.slice(0, 2));
+  });
+
+  it("does not ask the model about a piece that fits nowhere in the room, though it fits the overall size", async () => {
+    // 4.5 m long and 2.6 m deep: the arm is 3.5 m wide and 4 m long and the front part 2.5 m deep, and neither holds it.
+    const long = { ...typicalItem("bed"), width_cm: 450, depth_cm: 260 };
+    const generate = vi.fn<GenerateLayoutFn>();
+
+    await expect(generateLayout({ room: lRoom, furniture: [long] }, generate)).rejects.toThrow(
+      "Bed (item 1) does not fit anywhere in the room, so no layout is possible. Check the size and the shape of the room, and the size of the piece.",
+    );
+    expect(generate).not.toHaveBeenCalled();
+  });
+});

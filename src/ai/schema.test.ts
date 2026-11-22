@@ -2,14 +2,13 @@ import { describe, expect, it } from "vitest";
 import { FURNITURE_LABELS, MATERIALS } from "../shared/furniture";
 import { UNSUPPORTED_LABEL, detectionJsonSchema } from "./schema";
 
-// Keywords Gemini accepts in `responseJsonSchema` (from the @google/genai typings).
+// Keywords that Claude's structured outputs accept (the numeric and string limits, `minimum`, `maxLength` and the like, are not among them).
 const SUPPORTED_KEYWORDS = new Set([
-  "$id", "$defs", "$ref", "$anchor", "type", "format", "title", "description", "enum",
-  "items", "prefixItems", "minItems", "maxItems", "minimum", "maximum", "anyOf", "oneOf",
-  "properties", "additionalProperties", "required", "propertyOrdering",
+  "$defs", "$ref", "type", "format", "title", "description", "enum", "const",
+  "items", "anyOf", "allOf", "properties", "additionalProperties", "required",
 ]);
 
-/** Paths of every keyword in a schema that Gemini does not support. */
+/** Paths of every keyword in a schema that Claude does not support. */
 function unsupportedKeywords(schema: unknown, path = "$"): string[] {
   if (typeof schema !== "object" || schema === null) return [];
   const found: string[] = [];
@@ -20,7 +19,7 @@ function unsupportedKeywords(schema: unknown, path = "$"): string[] {
       for (const [name, sub] of Object.entries(value as object)) {
         found.push(...unsupportedKeywords(sub, `${path}.properties.${name}`));
       }
-    } else if (key === "anyOf" || key === "oneOf" || key === "prefixItems") {
+    } else if (key === "anyOf" || key === "allOf") {
       (value as unknown[]).forEach((sub, i) =>
         found.push(...unsupportedKeywords(sub, `${path}.${key}[${i}]`)),
       );
@@ -33,10 +32,8 @@ function unsupportedKeywords(schema: unknown, path = "$"): string[] {
 
 type ItemSchema = {
   required: string[];
-  properties: Record<
-    string,
-    { type?: string; enum?: string[]; minimum?: number; maximum?: number }
-  >;
+  additionalProperties?: boolean;
+  properties: Record<string, { type?: string; enum?: string[] }>;
 };
 
 describe("detectionJsonSchema", () => {
@@ -44,8 +41,13 @@ describe("detectionJsonSchema", () => {
   const item = (schema as unknown as { properties: { items: { items: ItemSchema } } })
     .properties.items.items;
 
-  it("only uses keywords that Gemini supports", () => {
+  it("only uses keywords that Claude supports", () => {
     expect(unsupportedKeywords(schema)).toEqual([]);
+  });
+
+  it("closes every object to other fields, which Claude requires of all of them", () => {
+    expect(schema).toMatchObject({ additionalProperties: false });
+    expect(item.additionalProperties).toBe(false);
   });
 
   it("requires every field of an item", () => {
@@ -63,9 +65,9 @@ describe("detectionJsonSchema", () => {
     expect(item.properties.material.enum).toEqual([...MATERIALS]);
   });
 
-  it("bounds each size", () => {
+  it("leaves the limits of the sizes out, since Claude does not accept them: they are checked on the answer instead", () => {
     for (const field of ["width_cm", "depth_cm", "height_cm"]) {
-      expect(item.properties[field]).toMatchObject({ type: "number", minimum: 0.1, maximum: 1000 });
+      expect(item.properties[field]).toEqual({ type: "number" });
     }
   });
 });

@@ -294,3 +294,71 @@ describe("buildLayoutPrompt: a layout in a style (US-21)", () => {
     });
   });
 });
+
+describe("buildLayoutPrompt: a room that is not a rectangle (US-30)", () => {
+  // 5 m wide and 4 m long, without its back right corner of 2 x 1.5 m.
+  const lRoom = { ...room, shape: { kind: "l_shape" as const, walls_m: { b: 1.5, c: 2 } } };
+  const prompt = buildLayoutPrompt({ room: lRoom, furniture: [sofa, table, rug] });
+
+  it("says the shape, and that the overall size is a rectangle with part of it not floor, which gives the axes", () => {
+    expect(prompt).toContain("The room is L-shaped. It fits in a rectangle 5 m wide and 4 m long, but part of that rectangle is not floor.");
+    expect(prompt).toContain("-2.5 is its left edge and 2.5 is its right edge");
+    expect(prompt).toContain("-2 is its back edge and 2 is its front edge");
+  });
+
+  it("says where the part that is not floor is, in the numbers of the answer", () => {
+    expect(prompt).toContain("NOT FLOOR: the back right corner: x from 0.50 to 2.50 and z from -2.00 to -0.50.");
+  });
+
+  it("lists every wall with where it is, how long it is, and the turn of a piece with its back to it", () => {
+    expect(prompt).toContain(
+      [
+        "THE WALLS, going round the room from its back left corner:",
+        "- Wall A: z = -2.00, from x = -2.50 to 0.50, 3 m long. A piece with its back against it has rotation_deg 0.",
+        "- Wall B: x = 0.50, from z = -2.00 to -0.50, 1.5 m long. A piece with its back against it has rotation_deg 270.",
+        "- Wall C: z = -0.50, from x = 0.50 to 2.50, 2 m long. A piece with its back against it has rotation_deg 0.",
+        "- Wall D: x = 2.50, from z = -0.50 to 2.00, 2.5 m long. A piece with its back against it has rotation_deg 270.",
+        "- Wall E: z = 2.00, from x = -2.50 to 2.50, 5 m long. A piece with its back against it has rotation_deg 180.",
+        "- Wall F: x = -2.50, from z = -2.00 to 2.00, 4 m long. A piece with its back against it has rotation_deg 90.",
+      ].join("\n"),
+    );
+  });
+
+  it("measures how full the room is against its floor, and says how big the floor is", () => {
+    // 1.8 m2 + 0.6 m2 on 20 - 3 = 17 m2 is 14%.
+    expect(prompt).toContain("The pieces cover about 14% of the floor.");
+    expect(prompt).toContain("Every piece stands on the floor, which is 17 square metres.");
+  });
+
+  it("makes the first rule keep every piece out of the part that is not floor", () => {
+    expect(prompt).toContain("1. Every piece is completely inside the room: on the floor, with no part of it in the part that is NOT FLOOR and none through a wall.");
+  });
+
+  it("gives the slanted wall of an angled corner by its two ends, and the turn that faces away from it", () => {
+    const angled = buildLayoutPrompt({ room: { width_m: 4, length_m: 5, height_m: 2.5, shape: { kind: "angled_corner", walls_m: { a: 3, c: 4 } } }, furniture: [sofa] });
+
+    expect(angled).toContain("The room is a rectangle with its back right corner cut off by a slanted wall.");
+    expect(angled).toContain("NOT FLOOR: the back right corner, behind the slanted wall B, which runs from (x, z) = (1.00, -2.50) to (2.00, -1.50).");
+    expect(angled).toContain("- Wall B: slanted, from (x, z) = (1.00, -2.50) to (2.00, -1.50), 1.41 m long. A piece with its back against it has rotation_deg 315.");
+  });
+
+  it("names both corners that a T has not got, and the gap at the back of a U", () => {
+    const t = buildLayoutPrompt({ room: { width_m: 6, length_m: 5, height_m: 2.5, shape: { kind: "t_shape", walls_m: { b: 2, c: 2, e: 1.5 } } }, furniture: [sofa] });
+    const u = buildLayoutPrompt({ room: { width_m: 6, length_m: 5, height_m: 2.5, shape: { kind: "u_shape", walls_m: { a: 2, b: 2, c: 1.5 } } }, furniture: [sofa] });
+
+    expect(t).toContain("NOT FLOOR: the front left corner: x from -3.00 to -0.50 and z from -0.50 to 2.50; the front right corner: x from 1.00 to 3.00 and z from -0.50 to 2.50.");
+    expect(u).toContain("NOT FLOOR: the middle of the back: x from -1.00 to 0.50 and z from -2.50 to -0.50.");
+  });
+
+  it("is the prompt of a rectangle in everything but the room and the first rule", () => {
+    const plain = buildLayoutPrompt({ room, furniture: [sofa, table, rug] });
+    const sections = (text: string) => text.split("\n\n");
+    const [shapedParts, plainParts] = [sections(prompt), sections(plain)];
+
+    expect(shapedParts).toHaveLength(plainParts.length);
+    shapedParts.forEach((part, index) => {
+      if (part.startsWith("THE ROOM") || part.startsWith("THE RULES") || part.startsWith("THE FURNITURE")) return;
+      expect(part, `${index}`).toBe(plainParts[index]);
+    });
+  });
+});

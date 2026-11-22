@@ -14,6 +14,7 @@ import {
 } from "three";
 import { describe, expect, it, vi } from "vitest";
 import type { RoomSize } from "../shared/room";
+import { floorArea, isOnFloor, roomWalls, type Room } from "../shared/room-shape";
 import { createRoomScene, disposeObject } from "./room-scene";
 
 const room: RoomSize = { width_m: 6, length_m: 4.5, height_m: 2.5 };
@@ -211,6 +212,135 @@ describe("disposeObject", () => {
 
     // Seven shapes (floor, four walls, grid, edges) and four materials (floor, wall paint, grid, edges).
     expect(held.size).toBeGreaterThanOrEqual(11);
+    for (const item of held) expect(freed.has(item), item.type).toBe(true);
+  });
+});
+
+describe("createRoomScene for a room that is not a rectangle (US-30)", () => {
+  const SHAPED: Room[] = [
+    { width_m: 4, length_m: 5, height_m: 2.5, shape: { kind: "l_shape", walls_m: { b: 2, c: 1.5 } } },
+    { width_m: 6, length_m: 5, height_m: 3, shape: { kind: "t_shape", walls_m: { b: 2, c: 2, e: 1.5 } } },
+    { width_m: 6, length_m: 5, height_m: 2.5, shape: { kind: "u_shape", walls_m: { a: 2, b: 2, c: 1.5 } } },
+    { width_m: 4, length_m: 5, height_m: 2.5, shape: { kind: "angled_corner", walls_m: { a: 3, c: 4 } } },
+    { width_m: 3.25, length_m: 7.3, height_m: 2.4, shape: { kind: "l_shape", walls_m: { b: 4.35, c: 1.15 } } },
+  ];
+  const where = (room: Room) => `${room.shape!.kind} ${room.width_m} x ${room.length_m}`;
+
+  it("fills the overall size, centred on the middle of it, as a rectangle does", () => {
+    for (const room of SHAPED) {
+      const box = boxOf(part(createRoomScene(room), "room"));
+      expectNear(box.min.toArray(), [-room.width_m / 2, 0, -room.length_m / 2], where(room));
+      expectNear(box.max.toArray(), [room.width_m / 2, room.height_m, room.length_m / 2], where(room));
+    }
+  });
+
+  it("has a floor of the shape: as big as the floor, lying flat, facing up, and only where the floor is", () => {
+    for (const room of SHAPED) {
+      const scene = createRoomScene(room);
+      scene.updateMatrixWorld(true);
+      const floor = part(scene, "floor");
+      const position = floor.geometry.getAttribute("position");
+      const index = floor.geometry.getIndex();
+      const corner = (i: number) => new Vector3().fromBufferAttribute(position, i).applyMatrix4(floor.matrixWorld);
+      let area = 0;
+      const count = index ? index.count : position.count;
+      for (let i = 0; i < count; i += 3) {
+        const [a, b, c] = [0, 1, 2].map((k) => corner(index ? index.getX(i + k) : i + k));
+        const normal = new Vector3().subVectors(b, a).cross(new Vector3().subVectors(c, a));
+        area += normal.length() / 2;
+        // Each triangle faces up, lies on the floor, and its middle is on the floor of the room.
+        expect(normal.y, where(room)).toBeGreaterThan(0);
+        for (const point of [a, b, c]) expect(point.y, where(room)).toBeCloseTo(0, 9);
+        const middle = a.clone().add(b).add(c).divideScalar(3);
+        expect(isOnFloor({ x: middle.x, z: middle.z }, room), where(room)).toBe(true);
+      }
+      expect(area, where(room)).toBeCloseTo(floorArea(room), 6);
+    }
+  });
+
+  it("has a wall for each wall of the shape, named by its letter, as long as it and as high as the room, standing on it", () => {
+    for (const room of SHAPED) {
+      const scene = createRoomScene(room);
+      scene.updateMatrixWorld(true);
+      const walls = roomWalls(room);
+      expect(scene.getObjectByName("wall-back"), where(room)).toBeUndefined();
+      for (const wall of walls) {
+        const mesh = part(scene, `wall-${wall.letter}`);
+        const box = boxOf(mesh);
+        const name = `${where(room)} ${wall.letter}`;
+        expectNear([box.min.y, box.max.y], [0, room.height_m], name);
+        // The ends of the wall are where the wall of the shape starts and ends.
+        expectNear([box.min.x, box.max.x], [Math.min(wall.from.x, wall.to.x), Math.max(wall.from.x, wall.to.x)], name);
+        expectNear([box.min.z, box.max.z], [Math.min(wall.from.z, wall.to.z), Math.max(wall.from.z, wall.to.z)], name);
+      }
+      const named = new Set<string>();
+      scene.traverse((object) => {
+        if (object.name.startsWith("wall-")) named.add(object.name);
+      });
+      expect(named.size, where(room)).toBe(walls.length);
+    }
+  });
+
+  it("turns every wall to face onto the floor, and draws it on that side only", () => {
+    for (const room of SHAPED) {
+      const scene = createRoomScene(room);
+      scene.updateMatrixWorld(true);
+      for (const wall of roomWalls(room)) {
+        const mesh = part(scene, `wall-${wall.letter}`);
+        const normal = facing(mesh);
+        const middle = boxOf(mesh).getCenter(new Vector3());
+        const name = `${where(room)} ${wall.letter}`;
+        expect(isOnFloor({ x: middle.x + normal.x * 0.05, z: middle.z + normal.z * 0.05 }, room), name).toBe(true);
+        expect(isOnFloor({ x: middle.x - normal.x * 0.05, z: middle.z - normal.z * 0.05 }, room), name).toBe(false);
+        expect((mesh.material as MeshLambertMaterial).side, name).toBe(FrontSide);
+      }
+    }
+  });
+
+  it("marks every metre on the floor from the back left corner, and only on the floor", () => {
+    for (const room of SHAPED) {
+      const grid = part<LineSegments>(createRoomScene(room), "floor-grid");
+      const points = grid.geometry.getAttribute("position");
+      expect(points.count, where(room)).toBeGreaterThan(0);
+      for (let i = 0; i < points.count; i += 2) {
+        const [from, to] = [new Vector3().fromBufferAttribute(points, i), new Vector3().fromBufferAttribute(points, i + 1)];
+        // Each line runs along x or along z, a whole number of metres from the back left corner.
+        const alongZ = from.x === to.x;
+        expect(alongZ || from.z === to.z, where(room)).toBe(true);
+        const metres = alongZ ? from.x + room.width_m / 2 : from.z + room.length_m / 2;
+        expect(Math.abs(metres - Math.round(metres)), where(room)).toBeLessThan(1e-6);
+        // Every point of it is on the floor.
+        for (let t = 0; t <= 1; t += 0.125) {
+          const p = from.clone().lerp(to, t);
+          expect(isOnFloor({ x: p.x, z: p.z }, room, 1e-6), `${where(room)} ${p.x}, ${p.z}`).toBe(true);
+        }
+      }
+    }
+  });
+
+  it("outlines the floor and the ceiling of the shape, with a line up each corner", () => {
+    const room = SHAPED[0];
+    const edges = part<LineSegments>(createRoomScene(room), "room-edges");
+    // Six walls: six lines on the floor, six at the ceiling, and six up the corners.
+    expect(edges.geometry.getAttribute("position").count).toBe(6 * 3 * 2);
+    const box = boxOf(edges);
+    expectNear(box.min.toArray(), [-2, 0, -2.5], "L");
+    expectNear(box.max.toArray(), [2, 2.5, 2.5], "L");
+  });
+
+  it("frees everything it holds, as a rectangle does", () => {
+    const scene = createRoomScene(SHAPED[1]);
+    const held = new Set<BufferGeometry | Material>();
+    scene.traverse((object) => {
+      if (!(object instanceof Mesh || object instanceof LineSegments)) return;
+      held.add(object.geometry);
+      for (const material of Array.isArray(object.material) ? object.material : [object.material]) held.add(material);
+    });
+    const freed = new Set<unknown>();
+    for (const item of held) vi.spyOn(item, "dispose").mockImplementation(() => void freed.add(item));
+
+    disposeObject(scene);
+
     for (const item of held) expect(freed.has(item), item.type).toBe(true);
   });
 });

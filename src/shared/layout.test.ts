@@ -262,3 +262,62 @@ describe("crowdedWarning: when a layout may not be possible", () => {
     expect(crowdedWarning({ room: tenSquareMetres, furniture: [covering(70.3)] })).toBeNull();
   });
 });
+
+describe("a room that is not a rectangle (US-30)", () => {
+  // 5 m wide and 4 m long, without its back right corner of 2 x 2 m: an arm 3 m wide and 2 m deep at the back left, and 5 x 2 m at the front.
+  const lRoom = { ...room, shape: { kind: "l_shape" as const, walls_m: { b: 2, c: 2 } } };
+
+  it("measures how full the room is against its floor, not its overall size", () => {
+    // 16 m2 of floor; the sofa and the table cover 1.8 + 0.6 m2.
+    expect(floorCoverage({ room: lRoom, furniture: [sofa, table] })).toBeCloseTo(2.4 / 16, 9);
+  });
+
+  it("finds a piece that fits the overall size but no part of the floor", () => {
+    // 4.5 m long and 2.5 m deep: it fits in 5 x 4 m, but the front part is 2 m deep, and the arm is 3 m wide and 4 m long.
+    const wide = { ...table, width_cm: 450, depth_cm: 250 };
+    expect(piecesBiggerThanRoom({ room, furniture: [wide] })).toEqual([]);
+    expect(piecesBiggerThanRoom({ room: lRoom, furniture: [sofa, wide] })).toEqual([1]);
+  });
+
+  it("lets a piece that fits one part of the floor exactly count as fitting, either way round", () => {
+    // 5 m long and 2 m deep is the front part; 3 m long and 4 m deep is the arm, turned.
+    expect(piecesBiggerThanRoom({ room: lRoom, furniture: [{ ...table, width_cm: 500, depth_cm: 200 }, { ...table, width_cm: 400, depth_cm: 300 }] })).toEqual([]);
+  });
+
+  it("tries a corner that is cut off by a slanted wall with the wall", () => {
+    // 4 x 5 m with the back right corner cut off 3 m along each wall: the floor is 4 m wide only at the very front.
+    const angled = { width_m: 4, length_m: 5, height_m: 2.5, shape: { kind: "angled_corner" as const, walls_m: { a: 1, c: 2 } } };
+    const long = (width_cm: number, depth_cm: number) => ({ ...table, width_cm, depth_cm });
+
+    // 4 m long and 1 m deep stands along the front wall, which runs from the left wall to the right wall.
+    expect(piecesBiggerThanRoom({ room: angled, furniture: [long(400, 100)] })).toEqual([]);
+    // 4 m long and 2.5 m deep would reach past the slanted wall at the back of it.
+    expect(piecesBiggerThanRoom({ room: angled, furniture: [long(400, 250)] })).toEqual([0]);
+    // 1 m wide and 4.5 m long fits along the left wall only: along the right wall it would reach past the slanted wall.
+    expect(piecesBiggerThanRoom({ room: angled, furniture: [long(100, 450)] })).toEqual([]);
+    // 3 m long and 1.5 m deep fits against the front wall only, either way round: at the back it reaches past the slanted wall.
+    expect(piecesBiggerThanRoom({ room: angled, furniture: [long(300, 150)] })).toEqual([]);
+  });
+
+  it("says that a piece does not fit anywhere in the room, and to check its shape as well as its size", () => {
+    const wide = { ...table, width_cm: 450, depth_cm: 250 };
+    expect(whyNoLayoutIsPossible({ room: lRoom, furniture: [wide] })).toBe(
+      "Coffee table (item 1) does not fit anywhere in the room, so no layout is possible. Check the size and the shape of the room, and the size of the piece.",
+    );
+  });
+
+  it("says that the room is too full against its floor", () => {
+    // 16 m2 of floor, and a piece of 4 x 3 m covers 75% of it, though only 60% of the overall 20 m2.
+    expect(whyNoLayoutIsPossible({ room: lRoom, furniture: [{ ...table, width_cm: 400, depth_cm: 300 }] })).toBe(
+      "Your furniture would cover 75% of the floor, which leaves no room for a layout without overlaps. Check the size of the room, or take some furniture out of the list.",
+    );
+  });
+
+  it("gives the shape, and every wall of it, a part in the key of a layout, whatever the order of the walls", () => {
+    const description = { room: lRoom, furniture: [sofa] };
+    expect(layoutKey(description)).not.toBe(layoutKey({ room, furniture: [sofa] }));
+    expect(layoutKey(description)).not.toBe(layoutKey({ room: { ...lRoom, shape: { ...lRoom.shape, walls_m: { b: 2, c: 2.5 } } }, furniture: [sofa] }));
+    expect(layoutKey(description)).not.toBe(layoutKey({ room: { ...room, shape: { kind: "angled_corner", walls_m: { a: 2, c: 2 } } }, furniture: [sofa] }));
+    expect(layoutKey({ room: { ...lRoom, shape: { kind: "l_shape", walls_m: { c: 2, b: 2 } } }, furniture: [sofa] })).toBe(layoutKey(description));
+  });
+});

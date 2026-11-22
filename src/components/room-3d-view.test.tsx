@@ -722,3 +722,54 @@ describe("Room3DView: a browser without WebGL", () => {
     expect(screen.queryByText(LOADING)).toBeNull();
   });
 });
+
+describe("Room3DView: a room that is not a rectangle (US-30)", () => {
+  const lRoom = { ...room, shape: { kind: "l_shape" as const, walls_m: { b: 2, c: 2.5 } } };
+  const shaped = describing([sofa, table], lRoom);
+
+  it("makes the viewer with the shape, and lines the furniture up round the part that is not floor", async () => {
+    // In a rectangle the second sofa would stand at the back, in the corner that this room has not got.
+    const three = describing([sofa, table, sofa], lRoom);
+    await show(<Room3DView description={three} />);
+
+    expect(create).toHaveBeenCalledWith(view(), lRoom);
+    const places = arrangeInRows(lRoom, three.furniture);
+    expect(places[2]).not.toEqual(arrangeInRows(room, three.furniture)[2]);
+    expect(viewers[0].showFurniture).toHaveBeenCalledWith([
+      { item: sofa, placement: places[0] },
+      { item: table, placement: places[1] },
+      { item: sofa, placement: places[2] },
+    ]);
+  });
+
+  it("says the shape, the overall size and the floor in its label and under the picture", async () => {
+    await show(<Room3DView description={shaped} />);
+
+    // 6 x 4.5 m without a corner of 2.5 x 2 m is 22 m2.
+    expect(view().getAttribute("aria-label")).toBe(
+      "3D view of the room: L-shape, 6 m wide and 4.5 m long overall, 22 square metres of floor, 2.5 m high, with 2 pieces of furniture",
+    );
+    expect(screen.getByText("L-shape, 6 × 4.5 m overall, 22 m² of floor, 2.5 m high. The lines on the floor are 1 m apart.")).toBeTruthy();
+  });
+
+  it("makes a new viewer when the shape changes, and not when the same room comes again", async () => {
+    const { rerender } = await show(<Room3DView description={shaped} />);
+
+    await act(async () => rerender(<Room3DView description={{ ...shaped }} />));
+    expect(create).toHaveBeenCalledTimes(1);
+
+    // The same list of furniture, so that only the shape is new.
+    const other = { ...lRoom, shape: { kind: "l_shape" as const, walls_m: { b: 1, c: 2.5 } } };
+    await act(async () => rerender(<Room3DView description={{ room: other, furniture: shaped.furniture }} />));
+
+    expect(create).toHaveBeenCalledTimes(2);
+    expect(create).toHaveBeenLastCalledWith(view(), other);
+    expect(viewers[0].dispose).toHaveBeenCalledTimes(1);
+    // The new viewer has the furniture too, lined up for the new shape.
+    const places = arrangeInRows(other, shaped.furniture);
+    expect(viewers[1].showFurniture).toHaveBeenCalledWith([
+      { item: sofa, placement: places[0] },
+      { item: table, placement: places[1] },
+    ]);
+  });
+});

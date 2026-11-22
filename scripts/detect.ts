@@ -4,7 +4,8 @@
 //   npm run detect -- a.jpg b.png c.webp        several photos, one call each, with a summary
 //   npm run detect -- --room a.jpg b.jpg c.jpg  all photos are one room: a single call, one list
 //
-// Needs GEMINI_API_KEY in .env.local. Exits with code 1 if anything has no valid answer.
+// Asks Claude (Opus 5.5 unless CLAUDE_MODEL says another), as the app does. Needs ANTHROPIC_API_KEY in .env.local.
+// Every call is paid. Exits with code 1 if anything has no valid answer.
 import { readFile } from "node:fs/promises";
 import { basename, extname } from "node:path";
 import { loadEnvConfig } from "@next/env";
@@ -26,13 +27,13 @@ const MIME_TYPES: Record<string, DetectionImage["mimeType"]> = {
 
 const cm = (n: number) => String(Math.round(n));
 
-/** The Gemini SDK puts the API's whole JSON error body in `message`; show just its text. */
+/** The SDKs put the API's whole JSON error body in `message`, after the status code ("400 {...}"); show just its text. */
 function describeError(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
   try {
-    const body = JSON.parse(message) as { error?: { message?: string; status?: string } };
+    const body = JSON.parse(message.slice(message.indexOf("{"))) as { error?: { message?: string; type?: string } };
     if (body.error?.message) {
-      return `${body.error.message}${body.error.status ? ` (${body.error.status})` : ""}`;
+      return `${body.error.message}${body.error.type ? ` (${body.error.type})` : ""}`;
     }
   } catch {
     // not JSON, use the message as it is

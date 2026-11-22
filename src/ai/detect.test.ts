@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DetectionError, detectFurniture, parseDetection } from "./detect";
-import { MissingApiKeyError, generateWithGemini } from "./gemini";
+import { MissingApiKeyError } from "./errors";
 import type { DetectionImage, GenerateFn, ModelAnswer } from "./types";
 
 const image: DetectionImage = { data: "AAAA", mimeType: "image/jpeg" };
@@ -162,12 +162,19 @@ describe("detectFurniture", () => {
   });
 });
 
-describe("generateWithGemini", () => {
+describe("the model that finds the furniture", () => {
   afterEach(() => vi.unstubAllEnvs());
 
-  it("reports a missing API key before sending anything", async () => {
-    vi.stubEnv("GEMINI_API_KEY", "");
+  // Claude Opus 5.5 was chosen for this in the model comparison (US-04), so with no model given it is Claude that is asked:
+  // a Gemini key alone is not enough, and the key that is missing is Claude's.
+  it("is Claude when no other is given: a Gemini key is not what it needs", async () => {
+    vi.stubEnv("ANTHROPIC_API_KEY", "");
+    vi.stubEnv("GEMINI_API_KEY", "a-gemini-key-that-is-not-used");
 
-    await expect(generateWithGemini([image])).rejects.toBeInstanceOf(MissingApiKeyError);
+    const error = await detectFurniture([image]).catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(MissingApiKeyError);
+    expect((error as MissingApiKeyError).message).toContain("ANTHROPIC_API_KEY");
+    expect((error as MissingApiKeyError).message).not.toContain("GEMINI_API_KEY");
   });
 });

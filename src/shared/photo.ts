@@ -8,8 +8,9 @@ export const MAX_PHOTO_BYTES = 10 * 1024 * 1024;
 export const MAX_PHOTOS = 5;
 
 /**
- * The most photo data one request may carry. Gemini accepts 20 MB per request with images
- * sent inline, and base64 makes them a third bigger, so this stays well under that.
+ * The most photo data one request may carry. Claude accepts 32 MB per request, and base64 makes the photos a
+ * third bigger, so this stays well under that. (Claude takes images of up to 5 MB each, which the page's shrunken
+ * photos are far below.)
  */
 export const MAX_TOTAL_PHOTO_BYTES = 14 * 1024 * 1024;
 

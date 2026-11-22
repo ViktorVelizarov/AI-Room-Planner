@@ -16,10 +16,17 @@ function sourceFiles(): string[] {
 const read = (path: string) => readFileSync(join("src", path), "utf8");
 
 describe("API key protection", () => {
-  it("is read in exactly one module", () => {
+  it("of Gemini, which makes the layouts, is read in exactly one module", () => {
     const readers = sourceFiles().filter((path) => read(path).includes("GEMINI_API_KEY"));
 
     expect(readers).toEqual(["ai/gemini.ts"]);
+  });
+
+  it("of Claude, which finds the furniture, is read in exactly one module", () => {
+    // errors.ts takes the name as an argument, so the name is only written where the key is read.
+    const readers = sourceFiles().filter((path) => read(path).includes("ANTHROPIC_API_KEY"));
+
+    expect(readers).toEqual(["ai/claude.ts"]);
   });
 
   it("is never given a NEXT_PUBLIC_ name, which would put it in the browser bundle", () => {

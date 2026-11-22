@@ -2,6 +2,7 @@ import { formatMetres } from "../shared/room";
 import { floorCoverage } from "../shared/layout";
 import { MIN_MOVE_M, STYLE_NAMES, type LayoutStyle, type MadeLayout } from "../shared/layout-styles";
 import type { RoomDescription } from "../shared/room-description";
+import { floorArea, notFloor, roomWalls, wallFacing, type Room, type RoomShape } from "../shared/room-shape";
 import type { LayoutOptions } from "./types";
 
 // The wording of the research notes (docs/overlap-avoidance.md, "For US-19"), with the rotation
@@ -14,8 +15,12 @@ const WALL_M = 0.02;
 
 const INTRO = `You are an interior designer. Arrange the pieces of furniture listed below in a room and say where each one goes. A program draws the result in 3D, so the numbers must be exact.`;
 
-const RULES = `THE RULES (the program checks them)
-1. Every piece is completely inside the room, and no two pieces overlap. The footprint of a piece is a rectangle: its width x depth, turned by its rotation. The one exception is a rug: other pieces may stand on it.
+const INSIDE = "Every piece is completely inside the room, and no two pieces overlap.";
+/** The first rule for a room that is not a rectangle (US-30), where a piece can be inside the overall rectangle and still not in the room. */
+const INSIDE_SHAPED = "Every piece is completely inside the room: on the floor, with no part of it in the part that is NOT FLOOR and none through a wall. No two pieces overlap.";
+
+const rules = (inside: string) => `THE RULES (the program checks them)
+1. ${inside} The footprint of a piece is a rectangle: its width x depth, turned by its rotation. The one exception is a rug: other pieces may stand on it.
 2. Leave at least 10 cm between two pieces. A piece may stand against a wall, with its footprint 2 cm from the wall.
 3. Use exactly the pieces of the list, each once, with the same number and type. Do not add a piece and do not leave one out.`;
 
@@ -65,6 +70,64 @@ function styleSection(style: LayoutStyle, alongside: readonly LayoutStyle[], avo
   return sections;
 }
 
+/** What a room that is not a rectangle is, after "The room is". */
+const SHAPE_WORDS: Record<RoomShape["kind"], string> = {
+  l_shape: "L-shaped",
+  t_shape: "T-shaped",
+  u_shape: "U-shaped",
+  angled_corner: "a rectangle with its back right corner cut off by a slanted wall",
+};
+
+/** The part of the overall rectangle that is not floor, with where it is: "the back right corner: x from 1.00 to 2.00 and z from -2.50 to -1.00". */
+function notFloorWords(room: Room & { shape: RoomShape }): string[] {
+  const parts = notFloor(room);
+  const box = (part: (typeof parts)[number]) => {
+    const xs = part.map((corner) => corner.x);
+    const zs = part.map((corner) => corner.z);
+    return `x from ${metres(Math.min(...xs))} to ${metres(Math.max(...xs))} and z from ${metres(Math.min(...zs))} to ${metres(Math.max(...zs))}`;
+  };
+  switch (room.shape.kind) {
+    case "l_shape":
+      return [`the back right corner: ${box(parts[0])}`];
+    case "t_shape":
+      return [`the front left corner: ${box(parts[0])}`, `the front right corner: ${box(parts[1])}`];
+    case "u_shape":
+      return [`the middle of the back: ${box(parts[0])}`];
+    case "angled_corner": {
+      const slanted = roomWalls(room)[1];
+      return [`the back right corner, behind the slanted wall B, which runs from (x, z) = (${metres(slanted.from.x)}, ${metres(slanted.from.z)}) to (${metres(slanted.to.x)}, ${metres(slanted.to.z)})`];
+    }
+  }
+}
+
+/**
+ * The room section for a room that is not a rectangle (US-30): its overall rectangle, which gives the
+ * axes, the part of it that is not floor, and every wall with where it is and the turn of a piece that
+ * stands with its back to it, since a model is better at copying a number than at working out a turn.
+ */
+function shapedRoomSection(room: Room & { shape: RoomShape }): string {
+  const [width, length] = [formatMetres(room.width_m), formatMetres(room.length_m)];
+  const [halfWidth, halfLength] = [formatMetres(room.width_m / 2), formatMetres(room.length_m / 2)];
+  const walls = roomWalls(room).map((wall) => {
+    const { from, to } = wall;
+    const where =
+      from.x === to.x
+        ? `x = ${metres(from.x)}, from z = ${metres(Math.min(from.z, to.z))} to ${metres(Math.max(from.z, to.z))}`
+        : from.z === to.z
+          ? `z = ${metres(from.z)}, from x = ${metres(Math.min(from.x, to.x))} to ${metres(Math.max(from.x, to.x))}`
+          : `slanted, from (x, z) = (${metres(from.x)}, ${metres(from.z)}) to (${metres(to.x)}, ${metres(to.z)})`;
+    return `- Wall ${wall.letter.toUpperCase()}: ${where}, ${formatMetres(wall.length_m)} m long. A piece with its back against it has rotation_deg ${Math.round(wallFacing(wall))}.`;
+  });
+  return `THE ROOM (seen from above)
+The room is ${SHAPE_WORDS[room.shape.kind]}. It fits in a rectangle ${width} m wide and ${length} m long, but part of that rectangle is not floor. Every position is in metres from the middle of that rectangle, (0, 0):
+- x runs across the room: -${halfWidth} is its left edge and ${halfWidth} is its right edge.
+- z runs along the room: -${halfLength} is its back edge and ${halfLength} is its front edge. People look at the room from the front towards the back.
+NOT FLOOR: ${notFloorWords(room).join("; ")}. That part is behind walls, outside the room, so no part of any piece may be there.
+THE WALLS, going round the room from its back left corner:
+${walls.join("\n")}
+Every piece stands on the floor, which is ${formatMetres(floorArea(room))} square metres. The room has no doors or windows that you need to plan around.`;
+}
+
 /** The part of the prompt that says what is wrong with the answer that came before, when there was one. */
 const retryNote = (reason: string) =>
   `YOUR PREVIOUS ANSWER COULD NOT BE USED: ${reason}\nAnswer again, from the start. Check the rules and the format before you answer.`;
@@ -97,9 +160,12 @@ export function buildLayoutPrompt(
     `The same piece against the left wall and facing the right wall is turned 90 degrees, so it is 0.9 m across x and its middle is x_m = -${halfWidth} + 0.45 + ${WALL_M} = ${formatMetres(-room.width_m / 2 + 0.45 + WALL_M)}, with rotation_deg 90.`,
   ].join(" ");
 
+  const { shape } = room;
   const sections = [
     INTRO,
-    `THE ROOM (seen from above)
+    shape
+      ? shapedRoomSection({ ...room, shape })
+      : `THE ROOM (seen from above)
 The room is ${width} m wide and ${length} m long. Every position is in metres from the middle of the floor, (0, 0):
 - x runs across the room: -${halfWidth} is the left wall and ${halfWidth} is the right wall.
 - z runs along the room: -${halfLength} is the back wall and ${halfLength} is the front wall. People look at the room from the front wall towards the back wall.
@@ -112,7 +178,7 @@ ${list}`,
 - rotation_deg: which way the FRONT of the piece faces. 0 faces the front wall (+z), 90 faces the right wall (+x), 180 faces the back wall (-z) and 270 faces the left wall (-x). Use these four, unless a piece is deliberately angled, for example an armchair turned 45 degrees towards a sofa. A piece turned 90 or 270 degrees has its width along z and its depth along x.
 ${FRONTS}
 ${example}`,
-    RULES,
+    rules(shape ? INSIDE_SHAPED : INSIDE),
     ARRANGING,
     ...(style ? styleSection(style, alongside, avoid) : []),
     `THE ANSWER

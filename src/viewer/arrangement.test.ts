@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { FurnitureItem } from "../shared/furniture";
+import { intoPolygon, outsideRoom, overlap } from "../shared/footprint";
 import type { RoomSize } from "../shared/room";
+import { notFloor, type Room } from "../shared/room-shape";
 import { PIECE_GAP_M, WALL_GAP_M, arrangeInRows, type Placement } from "./arrangement";
 
 const piece = (width_cm: number, depth_cm: number): FurnitureItem => ({
@@ -153,5 +155,108 @@ describe("arrangeInRows: whatever the furniture and the room", () => {
         }
       }
     }
+  });
+});
+
+describe("arrangeInRows in a room that is not a rectangle (US-30)", () => {
+  // 4 m wide and 5 m long, without its back right corner of 1.5 x 2 m: x from 0.5 to 2 and z from -2.5 to -0.5.
+  const lRoom: Room = { ...room, shape: { kind: "l_shape", walls_m: { b: 2, c: 1.5 } } };
+  const SHAPED: Room[] = [
+    lRoom,
+    { width_m: 6, length_m: 5, height_m: 2.5, shape: { kind: "t_shape", walls_m: { b: 2, c: 2, e: 1.5 } } },
+    { width_m: 6, length_m: 5, height_m: 2.5, shape: { kind: "u_shape", walls_m: { a: 2, b: 2, c: 1.5 } } },
+    { width_m: 4, length_m: 5, height_m: 2.5, shape: { kind: "angled_corner", walls_m: { a: 2.6, c: 3.6 } } },
+  ];
+  const pieces = [piece(200, 90), piece(80, 80), piece(100, 60), piece(150, 40), piece(40, 40), piece(50, 50), piece(80, 30), piece(160, 230)];
+
+  /** Whether a piece of the rows is clear of what is not floor, by the gap of the rows. */
+  const clear = (room: Room, item: FurnitureItem, place: Placement) =>
+    notFloor(room).every((part) => !intoPolygon({ x_m: place.x_m, z_m: place.z_m, width_m: item.width_cm / 100, depth_m: item.depth_cm / 100, rotation_deg: 0 }, part, WALL_GAP_M - 1e-9));
+
+  it("goes on along the back wall of the arm, and starts the next row past the missing corner", () => {
+    // 2 m + 0.8 m with a gap does not fit in the 2.3 m of the arm, so the armchair starts a row in front of the sofa.
+    const [sofa, armchair] = arrangeInRows(lRoom, [piece(200, 90), piece(80, 80)]);
+
+    near(sofa, { x_m: -0.9, z_m: -1.95 });
+    expect(armchair.x_m).toBeCloseTo(-1.5, 9);
+    expect(armchair.z_m).toBeCloseTo(-2.4 + 0.9 + PIECE_GAP_M + 0.4, 9);
+  });
+
+  it("puts every piece clear of what is not floor, in any shape", () => {
+    for (const shaped of SHAPED) {
+      const places = arrangeInRows(shaped, pieces);
+      places.forEach((place, index) => expect(clear(shaped, pieces[index], place), `${shaped.shape!.kind} ${index}`).toBe(true));
+    }
+  });
+
+  it("puts a piece in a row past what is not floor, when it does not fit before it", () => {
+    // In the U, the left part is 2 m wide: a piece of 2.5 m cannot stand in it, nor across the gap, so it stands in front of the gap.
+    const u = SHAPED[2];
+    const [wide] = arrangeInRows(u, [piece(250, 50)]);
+
+    expect(clear(u, piece(250, 50), wide)).toBe(true);
+    expect(wide.z_m - 0.25).toBeGreaterThanOrEqual(-0.5 + WALL_GAP_M - 1e-9);
+  });
+
+  it("goes on past the gap of a U, in the same row, to the part on the other side, when the piece does not fit before it", () => {
+    // The left part is 2 m wide, 1.8 m with the gaps, so a piece of 2 m goes to the right part, which starts at 0.5 + 0.1.
+    const u: Room = { width_m: 6, length_m: 5, height_m: 2.5, shape: { kind: "u_shape", walls_m: { a: 2, b: 2, c: 1.5 } } };
+    const [wide] = arrangeInRows(u, [piece(200, 50)]);
+
+    expect(wide.x_m).toBeCloseTo(0.6 + 1, 6);
+    expect(wide.z_m).toBeCloseTo(-2.4 + 0.25, 6);
+  });
+
+  it("moves a row that has no place for a piece forward a centimetre at a time, to just past what is not floor", () => {
+    // The gap of this U is 1.75 m deep, so a piece that fits in neither part beside it starts 10 cm in front of it, at z = -0.65.
+    const u: Room = { width_m: 6, length_m: 5, height_m: 2.5, shape: { kind: "u_shape", walls_m: { a: 2, b: 1.75, c: 1.5 } } };
+    const [wide] = arrangeInRows(u, [piece(250, 50)]);
+
+    expect(wide.x_m).toBeCloseTo(-2.9 + 1.25, 6);
+    expect(wide.z_m).toBeCloseTo(-0.65 + 0.25, 6);
+  });
+
+  it("puts a piece that the rows would put past the front wall on the floor instead, when there is room for it", () => {
+    // The living room of the 3D check: in a T of 5 x 4 m and a U of 5 x 4 m the rows ran past the front wall with floor to spare.
+    const living = [piece(200, 90), piece(80, 85), piece(100, 60), piece(140, 45), { ...piece(160, 230), label: "rug" as const }, piece(35, 35), piece(90, 32)];
+    for (const shaped of [
+      { width_m: 5, length_m: 4, height_m: 2.5, shape: { kind: "t_shape", walls_m: { b: 1.6, c: 1.5, e: 2 } } },
+      { width_m: 5, length_m: 4, height_m: 2.5, shape: { kind: "u_shape", walls_m: { a: 1.5, b: 1.6, c: 2 } } },
+    ] as Room[]) {
+      const places = arrangeInRows(shaped, living);
+      places.forEach((place, index) => {
+        const foot = { x_m: place.x_m, z_m: place.z_m, width_m: living[index].width_cm / 100, depth_m: living[index].depth_cm / 100, rotation_deg: 0 };
+        // On the floor; not always 10 cm from the walls, which a rug of 2.3 m in the 2.4 m of the front of the U cannot be.
+        expect(outsideRoom(foot, shaped), `${shaped.shape!.kind} ${index}`).toBe(0);
+      });
+    }
+  });
+
+  it("keeps the gaps of the rows for a piece that it puts on the floor: 10 cm to a wall and 15 cm to another piece", () => {
+    // In the T of the 3D check the lamp and the bookshelf go to the narrow part.
+    const living = [piece(200, 90), piece(80, 85), piece(100, 60), piece(140, 45), { ...piece(160, 230), label: "rug" as const }, piece(35, 35), piece(90, 32)];
+    const t: Room = { width_m: 5, length_m: 4, height_m: 2.5, shape: { kind: "t_shape", walls_m: { b: 1.6, c: 1.5, e: 2 } } };
+    const places = arrangeInRows(t, living);
+    const foot = (index: number) => ({ x_m: places[index].x_m, z_m: places[index].z_m, width_m: living[index].width_cm / 100, depth_m: living[index].depth_cm / 100, rotation_deg: 0 });
+
+    for (const index of [5, 6]) {
+      expect(outsideRoom(foot(index), t, WALL_GAP_M - 1e-9), `${index}`).toBe(0);
+      for (let other = 0; other < living.length; other++) {
+        if (other === index || living[other].label === "rug") continue;
+        expect(overlap(foot(index), foot(other), PIECE_GAP_M - 1e-9), `${index} and ${other}`).toBeNull();
+      }
+    }
+  });
+
+  it("leaves past the front wall what does not fit in the room at all, as in a rectangle", () => {
+    // Six beds of 1.6 x 2 m in an L with 16.8 m2 of floor.
+    const beds = Array.from({ length: 6 }, () => piece(160, 200));
+    const places = arrangeInRows({ width_m: 5, length_m: 4, height_m: 2.5, shape: { kind: "l_shape", walls_m: { b: 1.6, c: 2 } } }, beds);
+
+    expect(places.some((place) => place.z_m - 1 > 2)).toBe(true);
+  });
+
+  it("puts the pieces of a rectangle exactly where it did before rooms had shapes", () => {
+    expect(arrangeInRows({ ...room, shape: undefined }, pieces)).toEqual(arrangeInRows(room, pieces));
   });
 });

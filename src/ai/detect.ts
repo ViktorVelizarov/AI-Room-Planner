@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { FurnitureItem } from "../shared/furniture";
-import { generateWithGemini } from "./gemini";
+import { generateWithClaude } from "./claude";
 import {
   UNSUPPORTED_LABEL,
   detectionResponseSchema,
@@ -72,7 +72,7 @@ export function parseDetection(
  */
 export async function detectFurniture(
   images: DetectionImage[],
-  generate: GenerateFn = generateWithGemini,
+  generate: GenerateFn = generateWithClaude,
 ): Promise<DetectionResult> {
   if (images.length === 0) throw new RangeError("detectFurniture needs at least one photo");
 

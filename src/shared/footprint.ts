@@ -1,4 +1,4 @@
-import type { RoomSize } from "./room";
+import { notFloor, type Floor } from "./room-shape";
 
 /**
  * A piece of furniture seen from above: where it stands, how big it is and which way it faces. It
@@ -121,13 +121,79 @@ export function overlapArea(a: Footprint, b: Footprint): number {
 }
 
 /**
- * How far a footprint sticks out of the room, in metres: 0 if it is inside. With a `wallGap` the
- * walls count as that much further in.
+ * How deep a footprint is in a convex polygon, such as a part of the room that is not floor, and the
+ * shortest way out of it: `x` and `z` are the direction to move the footprint, and `depth` how far.
+ * `null` if it is clear of the polygon, or only touches it. With a `margin`, a footprint that is closer
+ * to the polygon than that counts as being in it, and the way out leaves that much between them.
  */
-export function outsideRoom(footprint: Footprint, room: Pick<RoomSize, "width_m" | "length_m">, wallGap = 0): number {
+export function intoPolygon(footprint: Footprint, polygon: readonly Point[], margin = 0): Overlap | null {
+  const corners = footprintCorners(footprint);
+  const { across, along } = directions(footprint);
+  const axes: Point[] = [across, along];
+  polygon.forEach((from, index) => {
+    const to = polygon[(index + 1) % polygon.length];
+    const length = Math.hypot(to.x - from.x, to.z - from.z);
+    if (length > EPSILON) axes.push({ x: -(to.z - from.z) / length, z: (to.x - from.x) / length });
+  });
+  const project = (points: readonly Point[], axis: Point) => {
+    let min = Infinity;
+    let max = -Infinity;
+    for (const point of points) {
+      const value = point.x * axis.x + point.z * axis.z;
+      min = Math.min(min, value);
+      max = Math.max(max, value);
+    }
+    return { min, max };
+  };
+
+  let best: Overlap | null = null;
+  // As for two footprints: the two are apart if some side of either can be put between them.
+  for (const axis of axes) {
+    const mine = project(corners, axis);
+    const its = project(polygon, axis);
+    const forwards = its.max + margin - mine.min;
+    const backwards = mine.max - (its.min - margin);
+    if (forwards <= EPSILON || backwards <= EPSILON) return null;
+    const depth = Math.min(forwards, backwards);
+    if (!best || depth < best.depth) best = forwards <= backwards ? { depth, x: axis.x, z: axis.z } : { depth, x: -axis.x, z: -axis.z };
+  }
+  return best;
+}
+
+/** How far out past the outer walls the parts that are not floor are taken to go, in metres: much further than a room and a piece together. */
+const NOT_FLOOR_REACH_M = 100;
+
+const NONE: Point[][] = [];
+const notFloorCache = new WeakMap<Floor, { width: number; length: number; shape: Floor["shape"]; parts: Point[][] }>();
+
+/**
+ * The parts of the room that are not floor, reaching far out past the outer walls (`notFloor`), so
+ * that the shortest way out of one is always into the room. They are kept for each room, since the
+ * checks of a layout ask for them many thousands of times.
+ */
+export function notFloorAround(room: Floor): Point[][] {
+  if (!room.shape) return NONE;
+  const kept = notFloorCache.get(room);
+  if (kept && kept.width === room.width_m && kept.length === room.length_m && kept.shape === room.shape) return kept.parts;
+  const parts = notFloor(room, NOT_FLOOR_REACH_M);
+  notFloorCache.set(room, { width: room.width_m, length: room.length_m, shape: room.shape, parts });
+  return parts;
+}
+
+/**
+ * How far a footprint sticks out of the room, in metres: 0 if it is inside. With a `wallGap` the
+ * walls count as that much further in. A room that is not a rectangle (US-30) has walls inside its
+ * overall rectangle too, the walls of the parts that are not floor, and a footprint that is in one of
+ * those parts sticks out by as far as it has to move to be out of it.
+ */
+export function outsideRoom(footprint: Footprint, room: Floor, wallGap = 0): number {
   const { minX, maxX, minZ, maxZ } = footprintBounds(footprint);
   const halfWidth = room.width_m / 2 - wallGap;
   const halfLength = room.length_m / 2 - wallGap;
-  const out = Math.max(-halfWidth - minX, maxX - halfWidth, -halfLength - minZ, maxZ - halfLength);
+  let out = Math.max(-halfWidth - minX, maxX - halfWidth, -halfLength - minZ, maxZ - halfLength);
+  for (const part of notFloorAround(room)) {
+    const into = intoPolygon(footprint, part, wallGap);
+    if (into) out = Math.max(out, into.depth);
+  }
   return out > EPSILON ? out : 0;
 }

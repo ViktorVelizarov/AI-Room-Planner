@@ -1,7 +1,8 @@
-import type { Footprint } from "./footprint";
+import { outsideRoom, type Footprint } from "./footprint";
 import { FURNITURE_NAMES, type FurnitureItem, type FurnitureLabel } from "./furniture";
 import type { RoomDescription, RoomDescriptionResult } from "./room-description";
 import { parseRoomDescription } from "./room-description";
+import { floorArea, floorParts, type Floor } from "./room-shape";
 
 /**
  * Where a piece of furniture is put in the room. It stands on the floor, so three numbers say it all:
@@ -43,19 +44,39 @@ export const normaliseRotation = (degrees: number) => ((degrees % 360) + 360) % 
 /** A piece for the user, by its type and its place in the list, as the rest of the app says it: "Sofa (item 1)". */
 export const describePiece = (label: FurnitureLabel, index: number) => `${FURNITURE_NAMES[label]} (item ${index + 1})`;
 
-/** The part of the floor that the pieces cover, from 0 to more than 1 when they cannot all fit. A rug lies under other pieces, so it does not count. */
+/**
+ * The part of the floor that the pieces cover, from 0 to more than 1 when they cannot all fit. A rug lies
+ * under other pieces, so it does not count. The floor of a room that is not a rectangle is what is left of
+ * its overall size without the part that is not floor (US-30).
+ */
 export function floorCoverage({ room, furniture }: Pick<RoomDescription, "room" | "furniture">): number {
   const covered = furniture.filter((item) => !isRug(item)).reduce((sum, item) => sum + (item.width_cm / 100) * (item.depth_cm / 100), 0);
-  return covered / (room.width_m * room.length_m);
+  return covered / floorArea(room);
 }
+
+/**
+ * Whether a piece fits somewhere in the room standing square to the outer walls, `across` metres along x
+ * and `along` metres along z. A piece that fits stands in one of the parts of the floor that have no wall
+ * in them (`floorParts`), so it is tried in each of those that is big enough, in its front left corner: in
+ * a rectangle that is whether it is as wide and as long as the room at most, and the parts of an L, a T and
+ * a U are all floor, so any place in one will do. The one part that is not all floor, the room with a
+ * slanted wall at the back right, has its most room for a piece in that corner, the furthest from the wall.
+ */
+export function fitsAcrossAlong(room: Floor, across: number, along: number): boolean {
+  return floorParts(room).some(
+    (part) =>
+      across <= part.maxX - part.minX + 1e-9 &&
+      along <= part.maxZ - part.minZ + 1e-9 &&
+      outsideRoom({ x_m: part.minX + across / 2, z_m: part.maxZ - along / 2, width_m: across, depth_m: along, rotation_deg: 0 }, room) === 0,
+  );
+}
+
+/** Whether a piece of this size fits somewhere in the room, one way round or the other. */
+const fitsInRoom = (room: Floor, width_m: number, depth_m: number) => fitsAcrossAlong(room, width_m, depth_m) || fitsAcrossAlong(room, depth_m, width_m);
 
 /** The places in the list of the pieces that do not fit in the room whichever way they are turned. */
 export function piecesBiggerThanRoom({ room, furniture }: Pick<RoomDescription, "room" | "furniture">): number[] {
-  const fits = (across: number, along: number) => across <= room.width_m + 1e-9 && along <= room.length_m + 1e-9;
-  return furniture.flatMap((item, index) => {
-    const [width, depth] = [item.width_cm / 100, item.depth_cm / 100];
-    return fits(width, depth) || fits(depth, width) ? [] : [index];
-  });
+  return furniture.flatMap((item, index) => (fitsInRoom(room, item.width_cm / 100, item.depth_cm / 100) ? [] : [index]));
 }
 
 /**
@@ -67,7 +88,12 @@ export function whyNoLayoutIsPossible(description: Pick<RoomDescription, "room" 
   const tooBig = piecesBiggerThanRoom(description);
   if (tooBig.length > 0) {
     const names = tooBig.map((index) => describePiece(description.furniture[index].label, index)).join(", ");
-    return `${names} ${tooBig.length === 1 ? "is" : "are"} bigger than the room, so no layout is possible. Check the size of the room and the size of the piece.`;
+    const one = tooBig.length === 1;
+    // A piece can be smaller than the room overall and still not fit in any part of a room that is not a rectangle.
+    if (description.room.shape) {
+      return `${names} ${one ? "does" : "do"} not fit anywhere in the room, so no layout is possible. Check the size and the shape of the room, and the size of the ${one ? "piece" : "pieces"}.`;
+    }
+    return `${names} ${one ? "is" : "are"} bigger than the room, so no layout is possible. Check the size of the room and the size of the piece.`;
   }
   const coverage = floorCoverage(description);
   if (coverage > MAX_FLOOR_COVERAGE + COVERAGE_TOLERANCE) {
@@ -84,12 +110,19 @@ export function crowdedWarning(description: Pick<RoomDescription, "room" | "furn
 }
 
 /**
- * What a layout is made for: the floor of the room, and the type and footprint of each piece in the order of
- * the list. Two descriptions with the same key can share a layout, whatever the colours, materials and heights
- * are, which a layout does not depend on, so a layout that was paid for is kept when only those change.
+ * What a layout is made for: the floor of the room (its size, and its shape if it is not a rectangle), and the
+ * type and footprint of each piece in the order of the list. Two descriptions with the same key can share a
+ * layout, whatever the colours, materials and heights are, which a layout does not depend on, so a layout that
+ * was paid for is kept when only those change.
  */
-export const layoutKey = ({ room, furniture }: Pick<RoomDescription, "room" | "furniture">): string =>
-  JSON.stringify([room.width_m, room.length_m, furniture.map(({ label, width_cm, depth_cm }) => [label, width_cm, depth_cm])]);
+export const layoutKey = ({ room, furniture }: Pick<RoomDescription, "room" | "furniture">): string => {
+  const pieces = furniture.map(({ label, width_cm, depth_cm }) => [label, width_cm, depth_cm]);
+  if (!room.shape) return JSON.stringify([room.width_m, room.length_m, pieces]);
+  const { kind, walls_m } = room.shape;
+  // The walls in the order of their letters, so that the key does not depend on the order in which they were written.
+  const walls = Object.entries(walls_m).sort(([a], [b]) => a.localeCompare(b));
+  return JSON.stringify([room.width_m, room.length_m, kind, walls, pieces]);
+};
 
 /** What goes into a layout request: a room description, with not too many pieces. Never throws. */
 export function checkLayoutRequest(input: unknown): RoomDescriptionResult {

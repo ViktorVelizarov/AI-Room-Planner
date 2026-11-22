@@ -1,6 +1,7 @@
 import { Object3D, Vector3 } from "three";
 import { describe, expect, it } from "vitest";
-import { footprintBounds, footprintCorners, outsideRoom, overlap, overlapArea, type Footprint } from "./footprint";
+import { footprintBounds, footprintCorners, intoPolygon, outsideRoom, overlap, overlapArea, type Footprint, type Point } from "./footprint";
+import type { Floor } from "./room-shape";
 
 const piece = (x_m: number, z_m: number, width_m: number, depth_m: number, rotation_deg = 0): Footprint => ({ x_m, z_m, width_m, depth_m, rotation_deg });
 
@@ -285,5 +286,116 @@ describe("footprintBounds and outsideRoom: whether a piece is in the room", () =
     expect(outsideRoom(piece(0, -1, 1, 1), room, 0.05)).toBeCloseTo(0.05, 9);
     expect(outsideRoom(piece(0, 1, 1, 1), room, 0.05)).toBeCloseTo(0.05, 9);
     expect(outsideRoom(piece(0, 0, 1, 1), room, 0.05)).toBe(0);
+  });
+});
+
+describe("intoPolygon: how deep a footprint is in a part of the room that is not floor", () => {
+  const square: Point[] = [
+    { x: 0, z: 0 },
+    { x: 1, z: 0 },
+    { x: 1, z: 1 },
+    { x: 0, z: 1 },
+  ];
+
+  it("is nothing for a footprint that is clear of the polygon or only touches it", () => {
+    expect(intoPolygon(piece(-1, 0.5, 1, 1), square)).toBeNull();
+    expect(intoPolygon(piece(-0.5, 0.5, 1, 1), square)).toBeNull();
+    expect(intoPolygon(piece(0.5, 1.5, 1, 1), square)).toBeNull();
+  });
+
+  it("says how deep, and which way the footprint has to move to be out, the shortest way", () => {
+    const into = intoPolygon(piece(-0.4, 0.5, 1, 1), square)!;
+    expect(into.depth).toBeCloseTo(0.1, 9);
+    expect(into.x).toBeCloseTo(-1, 9);
+    expect(into.z).toBeCloseTo(0, 9);
+
+    const below = intoPolygon(piece(0.5, 1.3, 1, 1), square)!;
+    expect(below.depth).toBeCloseTo(0.2, 9);
+    expect(below.x).toBeCloseTo(0, 9);
+    expect(below.z).toBeCloseTo(1, 9);
+  });
+
+  it("counts a footprint that is closer than the margin as in it, and one that is as far as the margin as not", () => {
+    expect(intoPolygon(piece(-0.55, 0.5, 1, 1), square, 0.05)).toBeNull();
+    expect(intoPolygon(piece(-0.5, 0.5, 1, 1), square, 0.05)?.depth).toBeCloseTo(0.05, 9);
+  });
+
+  it("is as deep as the corner that is furthest past a slanted side, for a footprint that crosses only that side", () => {
+    // A triangle whose long side runs from (0, 0) to (2, 2); the piece is on the other side of it, with one corner over the line.
+    const triangle: Point[] = [
+      { x: 0, z: 0 },
+      { x: 2, z: 0 },
+      { x: 2, z: 2 },
+    ];
+    const into = intoPolygon(piece(0.6, 1.4, 1, 1), triangle)!;
+    // The corner (1.1, 0.9) is 0.2 / sqrt 2 past the line x = z.
+    expect(into.depth).toBeCloseTo(0.2 / Math.SQRT2, 9);
+    expect(into.x).toBeCloseTo(-Math.SQRT1_2, 9);
+    expect(into.z).toBeCloseTo(Math.SQRT1_2, 9);
+  });
+
+  it("says how to get out: moved that far along that direction, a footprint is no longer in the polygon", () => {
+    const next = random(11);
+    const polygons: Point[][] = [
+      square,
+      [
+        { x: -1, z: -1 },
+        { x: 1.5, z: -0.5 },
+        { x: 0.2, z: 1.2 },
+      ],
+    ];
+    let seen = 0;
+    for (let run = 0; run < 500; run++) {
+      const footprint = randomPiece(next);
+      for (const polygon of polygons) {
+        const into = intoPolygon(footprint, polygon, 0.02);
+        if (!into) continue;
+        seen++;
+        const moved = { ...footprint, x_m: footprint.x_m + into.x * (into.depth + 1e-7), z_m: footprint.z_m + into.z * (into.depth + 1e-7) };
+        expect(intoPolygon(moved, polygon, 0.02), `${run}`).toBeNull();
+      }
+    }
+    expect(seen).toBeGreaterThan(200);
+  });
+});
+
+describe("outsideRoom in a room that is not a rectangle (US-30)", () => {
+  // 4 m wide and 5 m long, without its back right corner: x from 0.5 to 2 and z from -2.5 to -0.5.
+  const lRoom: Floor = { width_m: 4, length_m: 5, shape: { kind: "l_shape", walls_m: { b: 2, c: 1.5 } } };
+
+  it("is 0 for a piece on the floor, also one that touches an inner wall", () => {
+    expect(outsideRoom(piece(-1, -2, 1, 1), lRoom)).toBe(0);
+    expect(outsideRoom(piece(0, -2, 1, 1), lRoom)).toBe(0); // against wall B
+    expect(outsideRoom(piece(1.25, 0, 1, 1), lRoom)).toBe(0); // against wall C
+  });
+
+  it("says how far a piece reaches into the part that is not floor", () => {
+    expect(outsideRoom(piece(0.1, -2, 1, 1), lRoom)).toBeCloseTo(0.1, 9);
+    expect(outsideRoom(piece(1.25, -0.1, 1, 1), lRoom)).toBeCloseTo(0.1, 9);
+  });
+
+  it("says how far a piece that is in the missing corner has to move to be on the floor: the shortest way, into the room", () => {
+    // Left to x = 0.5 is 1.4 m and forward to z = -0.5 is 1.5 m. Right, out through the outer wall, would be 1.1 m, but that is no way into the room.
+    expect(outsideRoom(piece(1.4, -1.5, 1, 1), lRoom)).toBeCloseTo(1.4, 9);
+  });
+
+  it("sees a piece whose corners are all on the floor, but that goes through the inner corner", () => {
+    // A square turned 45 degrees around the inner corner: its four corners are on the floor, the corner of the walls is inside it.
+    expect(outsideRoom(piece(0.2, -0.2, 1.4, 1.4, 45), lRoom)).toBeGreaterThan(0.1);
+  });
+
+  it("counts the inner walls as a gap further in too", () => {
+    // 10 cm from the back wall, against wall B, and then 2 cm from it.
+    expect(outsideRoom(piece(0, -1.9, 1, 1), lRoom, 0.02)).toBeCloseTo(0.02, 9);
+    expect(outsideRoom(piece(-0.02, -1.9, 1, 1), lRoom, 0.02)).toBe(0);
+  });
+
+  it("is the same as before in a rectangle, however the rectangle is given", () => {
+    const next = random(12);
+    const rectangle = { width_m: 4, length_m: 3 };
+    for (let run = 0; run < 200; run++) {
+      const footprint = randomPiece(next);
+      expect(outsideRoom(footprint, { ...rectangle, shape: undefined })).toBe(outsideRoom(footprint, rectangle));
+    }
   });
 });

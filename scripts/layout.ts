@@ -3,6 +3,8 @@
 //   npm run layout                   a sample living room in all three styles: three paid calls, or more if an answer cannot be used
 //   npm run layout -- --style cosy   one style only (spacious, cosy or work): one paid call, or two if the first answer cannot be used
 //   npm run layout -- room.json      your own room, as a room description: the "Room description (JSON)" of the 3D step
+//   npm run layout -- --shape l      the sample living room as an L (or t, u or angled), with the walls that the room size step
+//                                    starts that shape with (US-30): the same paid calls as the rectangle
 //   npm run layout -- --prompt       print the instructions that are sent to the AI for each style, and stop: no call, no cost
 //   npm run layout -- --demo         no call: make believe that the AI made the "flawed" layout of the overlap
 //                                    research, in one style, to see how the app fixes mistakes
@@ -25,11 +27,16 @@ import { describeFacing, describePiece, floorCoverage } from "../src/shared/layo
 import { FIX_ATTEMPTS, describeProblems, findProblems } from "../src/shared/layout-fix";
 import { LAYOUT_STYLES, STYLE_NAMES, isLayoutStyle, piecesInOwnPlaces, piecesNeededInOwnPlaces, type LayoutStyle } from "../src/shared/layout-styles";
 import { parseRoomDescription, type RoomDescription } from "../src/shared/room-description";
+import { defaultShape, describeRoomSize, type ShapedKind } from "../src/shared/room-shape";
 
 loadEnvConfig(process.cwd());
 
 const SAMPLES = "docs/overlap-research/samples.json";
-const USAGE = "Usage: npm run layout -- [room.json] [--style spacious|cosy|work] [--prompt | --demo]   (--demo uses the sample room, so it takes no file)";
+const USAGE =
+  "Usage: npm run layout -- [room.json | --shape l|t|u|angled] [--style spacious|cosy|work] [--prompt | --demo]   (--demo and --shape use the sample room, so they take no file)";
+
+/** The shapes that `--shape` can give the sample room. */
+const SHAPES: Record<string, ShapedKind> = { l: "l_shape", t: "t_shape", u: "u_shape", angled: "angled_corner" };
 
 type Sample = {
   room: { width_m: number; length_m: number };
@@ -52,16 +59,20 @@ async function sampleRoom(): Promise<{ description: RoomDescription; flawed: Sam
 const metres = (value: number) => (Math.round(value * 100) / 100).toFixed(2);
 
 /** What was asked on the command line, or `undefined` after saying what is wrong with it. */
-function readArguments(args: string[]): { file?: string; style?: LayoutStyle; flags: Set<string> } | undefined {
+function readArguments(args: string[]): { file?: string; style?: LayoutStyle; shape?: ShapedKind; flags: Set<string> } | undefined {
   const flags = new Set<string>();
   let file: string | undefined;
   let style: LayoutStyle | undefined;
+  let shape: ShapedKind | undefined;
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
     if (arg === "--style") {
       const value = args[++i];
       if (!isLayoutStyle(value)) return undefined;
       style = value;
+    } else if (arg === "--shape") {
+      shape = SHAPES[args[++i]];
+      if (!shape) return undefined;
     } else if (arg === "--prompt" || arg === "--demo") {
       flags.add(arg);
     } else if (arg.startsWith("--") || file) {
@@ -70,7 +81,7 @@ function readArguments(args: string[]): { file?: string; style?: LayoutStyle; fl
       file = arg;
     }
   }
-  return flags.has("--demo") && file ? undefined : { file, style, flags };
+  return (flags.has("--demo") || shape) && file ? undefined : { file, style, shape, flags };
 }
 
 function printLayout(description: RoomDescription, outcome: Extract<StyleOutcome, { ok: true }>, others: readonly (readonly { x_m: number; z_m: number; rotation_deg: number }[])[]) {
@@ -97,7 +108,7 @@ async function main() {
     console.error(USAGE);
     process.exit(1);
   }
-  const { file, style, flags } = parsed;
+  const { file, style, shape, flags } = parsed;
 
   let description: RoomDescription;
   let fake: GenerateLayoutFn | undefined;
@@ -111,6 +122,12 @@ async function main() {
   } else {
     const sample = await sampleRoom();
     description = sample.description;
+    if (shape) {
+      const { room } = description;
+      const shaped = parseRoomDescription({ ...description, room: { ...room, shape: defaultShape(shape, room.width_m, room.length_m) } });
+      if (!shaped.ok) throw new Error(`The sample room does not take that shape: ${shaped.problems.join(" ")}`);
+      description = shaped.description;
+    }
     if (flags.has("--demo")) {
       const labels = description.furniture.map((item) => item.label);
       fake = async () => ({
@@ -136,7 +153,7 @@ async function main() {
   }
 
   console.log(
-    `Room ${description.room.width_m} x ${description.room.length_m} m, ${description.furniture.length} pieces covering ${Math.round(floorCoverage(description) * 100)}% of the floor.\n`,
+    `Room: ${describeRoomSize(description.room)}. ${description.furniture.length} pieces covering ${Math.round(floorCoverage(description) * 100)}% of the floor.\n`,
   );
 
   let calls = 0;

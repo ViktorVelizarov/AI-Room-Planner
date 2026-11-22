@@ -21,9 +21,22 @@ export const detectionResponseSchema = z.object({
   items: z.array(detectedItemSchema),
 });
 
-/** The same schema as plain JSON Schema, for Gemini's `responseJsonSchema`. */
+/**
+ * Limits that Claude's structured outputs do not accept in a schema. The sizes of an item are limited
+ * (0.1 to 1000 cm), but that is checked on the answer when it arrives (`parseDetection`), not in what Claude is sent.
+ */
+const LIMITS_CLAUDE_DOES_NOT_ACCEPT = ["minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf", "minLength", "maxLength"];
+
+function withoutLimits<T>(node: T): T {
+  if (Array.isArray(node)) return node.map(withoutLimits) as T;
+  if (typeof node !== "object" || node === null) return node;
+  const entries = Object.entries(node).filter(([key]) => !LIMITS_CLAUDE_DOES_NOT_ACCEPT.includes(key));
+  return Object.fromEntries(entries.map(([key, value]) => [key, withoutLimits(value)])) as T;
+}
+
+/** The same schema as plain JSON Schema, for the `output_config.format` of the request to Claude. */
 export function detectionJsonSchema() {
   const schema = z.toJSONSchema(detectionResponseSchema);
-  delete schema.$schema; // not in the list of keywords Gemini accepts
-  return schema;
+  delete schema.$schema;
+  return withoutLimits(schema);
 }

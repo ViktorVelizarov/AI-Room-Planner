@@ -13,8 +13,13 @@ import {
   type Object3D,
   PlaneGeometry,
   Scene,
+  Shape,
+  ShapeGeometry,
+  Vector2,
 } from "three";
+import type { Point } from "../shared/footprint";
 import type { RoomSize } from "../shared/room";
+import { isOnFloor, roomCorners, roomWalls, wallFacing, type Room } from "../shared/room-shape";
 
 /**
  * The 3D room, and the axes everything in the viewer uses. One unit is one metre. The origin is
@@ -102,6 +107,106 @@ function emptyRoom(room: RoomSize) {
   return group;
 }
 
+/**
+ * The pieces of a straight line on the floor that are on the floor of the room: the line is cut where
+ * it crosses a wall, and a piece is kept if its middle is on the floor (a piece along a wall is).
+ */
+function onFloor(room: Room, start: Point, end: Point): [Point, Point][] {
+  const corners = roomCorners(room);
+  const dx = end.x - start.x;
+  const dz = end.z - start.z;
+  // Where the line crosses each wall, as a share of the way from its start to its end.
+  const cuts = [0, 1];
+  corners.forEach((a, index) => {
+    const b = corners[(index + 1) % corners.length];
+    const [ex, ez] = [b.x - a.x, b.z - a.z];
+    const across = dx * ez - dz * ex;
+    // A wall that runs along the line does not cut it.
+    if (Math.abs(across) < 1e-12) return;
+    const t = ((a.x - start.x) * ez - (a.z - start.z) * ex) / across;
+    const u = ((a.x - start.x) * dz - (a.z - start.z) * dx) / across;
+    if (t > 0 && t < 1 && u >= -1e-9 && u <= 1 + 1e-9) cuts.push(t);
+  });
+  cuts.sort((p, q) => p - q);
+
+  const at = (t: number): Point => ({ x: start.x + t * dx, z: start.z + t * dz });
+  const pieces: [Point, Point][] = [];
+  for (let i = 0; i + 1 < cuts.length; i++) {
+    if (cuts[i + 1] - cuts[i] < 1e-9 || !isOnFloor(at((cuts[i] + cuts[i + 1]) / 2), room)) continue;
+    const last = pieces.at(-1);
+    // Pieces that follow on from each other are one line.
+    if (last && Math.hypot(last[1].x - at(cuts[i]).x, last[1].z - at(cuts[i]).z) < 1e-9) last[1] = at(cuts[i + 1]);
+    else pieces.push([at(cuts[i]), at(cuts[i + 1])]);
+  }
+  return pieces;
+}
+
+/** The lines on the floor of a room that is not a rectangle: every metre each way from the back left corner of its overall rectangle, as in a rectangle, and only on the floor. */
+function shapedFloorGrid(room: Room) {
+  const [left, back] = [-room.width_m / 2, -room.length_m / 2];
+  const points: number[] = [];
+  const add = (start: Point, end: Point) => {
+    for (const [from, to] of onFloor(room, start, end)) points.push(from.x, 0, from.z, to.x, 0, to.z);
+  };
+  for (let x = 0; x <= room.width_m; x++) add({ x: left + x, z: back }, { x: left + x, z: -back });
+  for (let z = 0; z <= room.length_m; z++) add({ x: left, z: back + z }, { x: -left, z: back + z });
+
+  const geometry = new BufferGeometry();
+  geometry.setAttribute("position", new Float32BufferAttribute(points, 3));
+  const grid = new LineSegments(geometry, new LineBasicMaterial({ color: COLOURS.grid }));
+  grid.name = "floor-grid";
+  grid.position.y = GRID_LIFT;
+  return grid;
+}
+
+/** The edges of a room that is not a rectangle: its outline on the floor and at the ceiling, and a line up each corner. */
+function shapedRoomEdges(room: Room) {
+  const corners = roomCorners(room);
+  const h = room.height_m;
+  const points: number[] = [];
+  corners.forEach((a, index) => {
+    const b = corners[(index + 1) % corners.length];
+    points.push(a.x, 0, a.z, b.x, 0, b.z, a.x, h, a.z, b.x, h, b.z, a.x, 0, a.z, a.x, h, a.z);
+  });
+  const geometry = new BufferGeometry();
+  geometry.setAttribute("position", new Float32BufferAttribute(points, 3));
+  const edges = new LineSegments(geometry, new LineBasicMaterial({ color: COLOURS.edge }));
+  edges.name = "room-edges";
+  return edges;
+}
+
+/**
+ * A room that is not a rectangle (US-30): a floor of its shape, and one wall for each of its walls, named
+ * by the letter of the wall ("wall-a" is the back wall that starts at the back left corner), each facing
+ * into the room. As in a rectangle, a wall is drawn on the side that faces the room only, so the walls
+ * nearest the camera are seen through.
+ */
+function shapedRoom(room: Room) {
+  const h = room.height_m;
+  const group = new Group();
+  group.name = "room";
+
+  // The shape is drawn in x and y, and the floor is turned to lie flat, which takes y to -z.
+  const outline = new Shape(roomCorners(room).map(({ x, z }) => new Vector2(x, -z)));
+  const floor = new Mesh(new ShapeGeometry(outline), new MeshLambertMaterial({ color: COLOURS.floor }));
+  floor.name = "floor";
+  floor.rotation.x = -Math.PI / 2;
+
+  const paint = new MeshLambertMaterial({ color: COLOURS.wall });
+  const walls = roomWalls(room).map((each) =>
+    wall(
+      `wall-${each.letter}`,
+      each.length_m,
+      h,
+      [(each.from.x + each.to.x) / 2, h / 2, (each.from.z + each.to.z) / 2],
+      (wallFacing(each) * Math.PI) / 180,
+      paint,
+    ),
+  );
+  group.add(floor, ...walls, shapedFloorGrid(room), shapedRoomEdges(room));
+  return group;
+}
+
 /** Light from the sky and from one side, so that walls facing different ways are not the same shade. */
 function lights() {
   const sky = new HemisphereLight(0xffffff, 0xb9b1a3, 2.4);
@@ -112,10 +217,10 @@ function lights() {
   return [sky, sun];
 }
 
-/** An empty room of the given size: floor, walls and lights, with nothing in it yet. */
-export function createRoomScene(room: RoomSize): Scene {
+/** An empty room of the given size and shape: floor, walls and lights, with nothing in it yet. */
+export function createRoomScene(room: Room): Scene {
   const scene = new Scene();
-  scene.add(emptyRoom(room), ...lights());
+  scene.add(room.shape ? shapedRoom(room) : emptyRoom(room), ...lights());
   return scene;
 }
 

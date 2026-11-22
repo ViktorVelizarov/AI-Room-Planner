@@ -41,7 +41,7 @@ export const furnitureItemSchema = z.object({
   depth_cm: sizeCm,
   height_cm: sizeCm,
   // A refine rather than .min(1): a length constraint would end up in the JSON Schema that is
-  // sent to Gemini, which does not support it.
+  // sent to the model, and neither Claude nor Gemini supports it there.
   color: z.string().refine((s) => s.trim() !== "", "color must not be empty"),
   material: z.enum(MATERIALS),
 });

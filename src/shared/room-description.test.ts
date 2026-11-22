@@ -64,7 +64,8 @@ describe("creating the room description", () => {
   it("leaves out anything that is not part of the description", () => {
     const description = descriptionOf(
       parseRoomDescription({
-        room: { ...room, shape: "L" },
+        // Not `shape`, which a room has when it is not a rectangle (US-30).
+        room: { ...room, floor: "oak" },
         furniture: [{ ...sofa, price: 499 }],
         note: "from a test",
       }),
@@ -409,6 +410,70 @@ describe("rejecting an incomplete room description", () => {
 
     for (const input of bad) {
       for (const problem of problemsOf(parseRoomDescription(input))) {
+        expect(problem).toMatch(/^[A-Z].*\.$/);
+        expect(problem).not.toMatch(/Invalid|Too small|Too big|expected|received|undefined|NaN|\[object/);
+      }
+    }
+  });
+});
+
+describe("a room that is not a rectangle (US-30)", () => {
+  const lRoom = { ...room, shape: { kind: "l_shape", walls_m: { b: 2, c: 1.5 } } } as const;
+
+  it("keeps the shape of the room, with its walls, and loads it again from JSON as it was", () => {
+    const description = descriptionOf(createRoomDescription(lRoom, [sofa]));
+
+    expect(description.room).toEqual(lRoom);
+    expect(descriptionOf(parseRoomDescription(JSON.parse(JSON.stringify(description))))).toEqual(description);
+  });
+
+  it("gives a rectangle no shape at all, so its description is what it was before rooms had shapes", () => {
+    expect(Object.keys(descriptionOf(createRoomDescription(room, [sofa])).room).sort()).toEqual(["height_m", "length_m", "width_m"]);
+  });
+
+  it("leaves out walls that the shape does not have", () => {
+    const description = descriptionOf(createRoomDescription({ ...room, shape: { kind: "l_shape", walls_m: { a: 9, b: 2, c: 1.5 } } as never }, [sofa]));
+
+    expect(description.room.shape).toEqual({ kind: "l_shape", walls_m: { b: 2, c: 1.5 } });
+  });
+
+  it("says which wall does not fit the size of the room, and how long it may be", () => {
+    const problems = problemsOf(createRoomDescription({ ...room, shape: { kind: "l_shape", walls_m: { b: 5, c: 1.5 } } }, [sofa]));
+
+    expect(problems).toEqual(["Wall B must be at most 4.9 m, because the room is 5 m long."]);
+  });
+
+  it("says what is wrong with a wall that is missing, too short or not a number", () => {
+    const shape = (walls_m: Record<string, unknown>) => ({ ...room, shape: { kind: "u_shape", walls_m } });
+
+    expect(problemsOf(parseRoomDescription({ room: shape({ a: 1, b: 1 }), furniture: [sofa] }))).toEqual(["Wall C of the room is missing."]);
+    expect(problemsOf(parseRoomDescription({ room: shape({ a: 1, b: 0.05, c: 1 }), furniture: [sofa] }))).toEqual([
+      "Wall B of the room must be at least 0.1 m (it is 0.05 m).",
+    ]);
+    expect(problemsOf(parseRoomDescription({ room: shape({ a: 1, b: "2", c: 1 }), furniture: [sofa] }))).toEqual(["Wall B of the room must be a number."]);
+  });
+
+  it("says which shapes there are when the shape is not one of them, and that a rectangle has none", () => {
+    const problems = problemsOf(parseRoomDescription({ room: { ...room, shape: { kind: "circle", walls_m: {} } }, furniture: [sofa] }));
+
+    expect(problems).toEqual([
+      "The room shape must be an object with a kind (one of: l_shape, t_shape, u_shape, angled_corner) and the length of its walls; a rectangle has no shape.",
+    ]);
+  });
+
+  it("tells a shape's problems in plain sentences, like every other problem", () => {
+    const bad: unknown[] = [
+      { ...room, shape: "L" },
+      { ...room, shape: null },
+      { ...room, shape: { kind: "t_shape" } },
+      { ...room, shape: { kind: "t_shape", walls_m: null } },
+      { ...room, shape: { kind: "t_shape", walls_m: { b: -1, c: NaN, e: 30 } } },
+      { ...room, shape: { kind: "angled_corner", walls_m: { a: 4, c: 5 } } },
+    ];
+    for (const input of bad) {
+      const problems = problemsOf(parseRoomDescription({ room: input, furniture: [sofa] }));
+      expect(problems.length, JSON.stringify(input)).toBeGreaterThan(0);
+      for (const problem of problems) {
         expect(problem).toMatch(/^[A-Z].*\.$/);
         expect(problem).not.toMatch(/Invalid|Too small|Too big|expected|received|undefined|NaN|\[object/);
       }

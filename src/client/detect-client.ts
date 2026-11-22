@@ -18,7 +18,7 @@ export type DetectOutcome =
 /** Errors that come from the AI side and may not happen again. The rest need the user to change something. */
 const RETRYABLE: ApiErrorCode[] = ["invalid_answer", "ai_unavailable"];
 
-// The server may make two calls to Gemini of up to 60 s each.
+// The server may make two calls to Claude of up to 60 s each.
 const REQUEST_TIMEOUT_MS = 150_000;
 
 const isObject = (value: unknown): value is Record<string, unknown> =>

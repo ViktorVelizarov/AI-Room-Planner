@@ -1,5 +1,5 @@
-import { formatMetres } from "../shared/room";
 import type { RoomDescription } from "../shared/room-description";
+import { describeRoomSize } from "../shared/room-shape";
 
 /**
  * A plain look at the room description, as the 3D room and the layouts will receive it. It is
@@ -14,8 +14,8 @@ export function RoomDescriptionView({ description }: { description: RoomDescript
     <details className="rounded-lg border border-black/10 p-4 dark:border-white/15">
       <summary className="cursor-pointer text-base font-semibold">Room description (JSON)</summary>
       <p className="mt-3 text-sm text-zinc-600 dark:text-zinc-400">
-        {formatMetres(room.width_m)} × {formatMetres(room.length_m)} m, {formatMetres(room.height_m)} m
-        high, with {pieces} of furniture. Each piece is identified by its place in the list.
+        {describeRoomSize(room)}, with {pieces} of furniture. Each piece is identified by its place in the
+        list.
       </p>
       <div
         role="region"
