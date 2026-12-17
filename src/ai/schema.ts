@@ -27,7 +27,7 @@ export const detectionResponseSchema = z.object({
  */
 const LIMITS_CLAUDE_DOES_NOT_ACCEPT = ["minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf", "minLength", "maxLength"];
 
-function withoutLimits<T>(node: T): T {
+export function withoutLimits<T>(node: T): T {
   if (Array.isArray(node)) return node.map(withoutLimits) as T;
   if (typeof node !== "object" || node === null) return node;
   const entries = Object.entries(node).filter(([key]) => !LIMITS_CLAUDE_DOES_NOT_ACCEPT.includes(key));

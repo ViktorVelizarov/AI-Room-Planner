@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { FURNITURE_LABELS, MATERIALS, typicalItem, type FurnitureItem } from "./furniture";
 import { ROOM_LIMITS, parseDimension, type RoomDimension, type RoomSize } from "./room";
+import type { Room } from "./room-shape";
 import {
   createRoomDescription,
   parseRoomDescription,
@@ -476,6 +477,90 @@ describe("a room that is not a rectangle (US-30)", () => {
       for (const problem of problems) {
         expect(problem).toMatch(/^[A-Z].*\.$/);
         expect(problem).not.toMatch(/Invalid|Too small|Too big|expected|received|undefined|NaN|\[object/);
+      }
+    }
+  });
+});
+
+describe("the doors and windows of a room (US-31)", () => {
+  const door = { kind: "door", wall: "c", offset_m: 1.55, width_m: 0.9 } as const;
+  const window_ = { kind: "window", wall: "a", offset_m: 1.4, width_m: 1.2 } as const;
+  const withOpenings = { ...room, openings: [door, window_] };
+
+  it("keeps the doors and windows, in their order, and loads them again from JSON as they were", () => {
+    const description = descriptionOf(createRoomDescription(withOpenings, [sofa]));
+
+    expect(description.room).toEqual(withOpenings);
+    expect(descriptionOf(parseRoomDescription(JSON.parse(JSON.stringify(description))))).toEqual(description);
+  });
+
+  it("gives a room without doors and windows none at all, and takes an empty list as none", () => {
+    expect(Object.keys(descriptionOf(createRoomDescription(room, [sofa])).room).sort()).toEqual(["height_m", "length_m", "width_m"]);
+    expect(descriptionOf(createRoomDescription({ ...room, openings: [] }, [sofa])).room.openings).toEqual([]);
+  });
+
+  it("has them in a room of any shape, in the walls of that shape", () => {
+    const lRoom: Room = { ...room, shape: { kind: "l_shape", walls_m: { b: 2, c: 1.5 } }, openings: [{ ...door, wall: "f", offset_m: 2 }] };
+    expect(descriptionOf(createRoomDescription(lRoom, [sofa])).room).toEqual(lRoom);
+  });
+
+  it("says which one does not fit its wall, by its name, and why", () => {
+    const problems = problemsOf(createRoomDescription({ ...room, openings: [window_, { ...door, wall: "a", offset_m: 3.5 }, { ...door, wall: "e" }] }, [sofa]));
+
+    expect(problems).toEqual([
+      "Door 1 goes past the end of wall A, which is 4 m long: it can start at most 3.1 m from the left end.",
+      "Door 2 is in wall E, which this room does not have: its walls are A to D.",
+    ]);
+  });
+
+  it("checks them against the walls only once the walls of the shape fit the room", () => {
+    const problems = problemsOf(createRoomDescription({ ...room, shape: { kind: "l_shape", walls_m: { b: 5, c: 1.5 } }, openings: [{ ...door, wall: "f", offset_m: 9 }] }, [sofa]));
+
+    expect(problems).toEqual(["Wall B must be at most 4.9 m, because the room is 5 m long."]);
+  });
+
+  it("says what is wrong with a size of one, by its name among those of its kind", () => {
+    const problems = problemsOf(
+      parseRoomDescription({
+        room: { ...room, openings: [window_, { ...door, width_m: 0.3 }, { ...window_, offset_m: -1 }, { ...door, width_m: "wide" }, { ...door, offset_m: undefined }] },
+        furniture: [sofa],
+      }),
+    );
+
+    expect(problems).toEqual([
+      "Door 1: the width must be at least 0.5 m (it is 0.3 m).",
+      "Window 2: the distance from the left end of the wall must be at least 0 m (it is -1 m).",
+      "Door 2: the width must be a number.",
+      "Door 3: the distance from the left end of the wall is missing.",
+    ]);
+  });
+
+  it("says what is wrong with a wall or a kind, and with too many", () => {
+    expect(problemsOf(parseRoomDescription({ room: { ...room, openings: [{ ...door, wall: "z" }] }, furniture: [sofa] }))).toEqual([
+      "Door 1: the wall must be one of the letters a to h.",
+    ]);
+    const tooMany = Array.from({ length: 13 }, (_, index) => ({ ...window_, wall: "a", offset_m: index * 0.25, width_m: 0.2 }));
+    expect(problemsOf(parseRoomDescription({ room: { ...room, openings: tooMany }, furniture: [sofa] }))).toEqual([
+      "A room can have at most 12 doors and windows together.",
+    ]);
+  });
+
+  it("tells their problems in plain sentences, like every other problem", () => {
+    const bad: unknown[] = [
+      { ...room, openings: "door" },
+      { ...room, openings: [null] },
+      { ...room, openings: [{}] },
+      { ...room, openings: [{ kind: "hatch", wall: "a", offset_m: 0, width_m: 1 }] },
+      { ...room, openings: [{ kind: "door" }] },
+      { ...room, openings: [{ ...door, wall: 3, offset_m: NaN, width_m: 99 }] },
+      { ...room, openings: [door, door] },
+    ];
+    for (const input of bad) {
+      const problems = problemsOf(parseRoomDescription({ room: input, furniture: [sofa] }));
+      expect(problems.length, JSON.stringify(input)).toBeGreaterThan(0);
+      for (const problem of problems) {
+        expect(problem, JSON.stringify(input)).toMatch(/^[A-Z].*\.$/);
+        expect(problem, JSON.stringify(input)).not.toMatch(/Invalid|Too small|Too big|expected|received|undefined|NaN|\[object/);
       }
     }
   });

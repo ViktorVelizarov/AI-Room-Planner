@@ -9,6 +9,7 @@ import {
   LineBasicMaterial,
   LineSegments,
   Mesh,
+  MeshBasicMaterial,
   MeshLambertMaterial,
   type Object3D,
   PlaneGeometry,
@@ -18,8 +19,9 @@ import {
   Vector2,
 } from "three";
 import type { Point } from "../shared/footprint";
+import { openingHeights, openingNames, placeOpening } from "../shared/openings";
 import type { RoomSize } from "../shared/room";
-import { isOnFloor, roomCorners, roomWalls, wallFacing, type Room } from "../shared/room-shape";
+import { inwards, isOnFloor, roomCorners, roomWalls, wallFacing, type Room } from "../shared/room-shape";
 
 /**
  * The 3D room, and the axes everything in the viewer uses. One unit is one metre. The origin is
@@ -40,10 +42,15 @@ const COLOURS = {
   wall: 0xf2efe9,
   edge: 0x5f5f5f,
   grid: 0xa99d89,
+  // A wooden door, and a window as bright as the daylight behind it: the brown and the blue of the outline (US-31).
+  door: 0x8b5a2b,
+  window: 0xbfe3f7,
 };
 
 // The grid is lifted a little off the floor so the two do not flicker where they overlap.
 const GRID_LIFT = 0.002;
+// A door or a window is that far in front of its wall, in metres, for the same reason.
+const OPENING_LIFT = 0.005;
 
 /** One wall: a plane that faces into the room, at the given place and turned about the vertical axis. */
 function wall(name: string, width: number, height: number, position: [number, number, number], turn: number, look: MeshLambertMaterial) {
@@ -207,6 +214,35 @@ function shapedRoom(room: Room) {
   return group;
 }
 
+/**
+ * The doors and windows of the room (US-31), each a panel on its wall, facing into the room as the wall
+ * does, with a frame round it: a door brown, from the floor up, and a window light blue, from its sill to
+ * its top. A panel is drawn on the side that faces the room only, as a wall is, so the doors and windows
+ * of the walls nearest the camera are seen through too; their frames are lines, which show from both
+ * sides. They are named as the user knows them: "door-1", "window-2", and the frame "door-1-frame".
+ */
+function doorsAndWindows(room: Room): Object3D[] {
+  const openings = room.openings ?? [];
+  const names = openingNames(openings).map((name) => name.toLowerCase().replace(" ", "-"));
+  return openings.flatMap((opening, index) => {
+    const placed = placeOpening(room, opening);
+    if (!placed) return [];
+    const { bottom, top } = openingHeights(opening.kind, room.height_m);
+    const into = inwards(placed.wall);
+    const plane = new PlaneGeometry(opening.width_m, top - bottom);
+    const look = opening.kind === "door" ? new MeshLambertMaterial({ color: COLOURS.door }) : new MeshBasicMaterial({ color: COLOURS.window });
+    const panel = new Mesh(plane, look);
+    panel.name = names[index];
+    panel.position.set((placed.from.x + placed.to.x) / 2 + into.x * OPENING_LIFT, (bottom + top) / 2, (placed.from.z + placed.to.z) / 2 + into.z * OPENING_LIFT);
+    panel.rotation.y = (wallFacing(placed.wall) * Math.PI) / 180;
+    const frame = new LineSegments(new EdgesGeometry(plane), new LineBasicMaterial({ color: COLOURS.edge }));
+    frame.name = `${names[index]}-frame`;
+    frame.position.copy(panel.position);
+    frame.rotation.copy(panel.rotation);
+    return [panel, frame];
+  });
+}
+
 /** Light from the sky and from one side, so that walls facing different ways are not the same shade. */
 function lights() {
   const sky = new HemisphereLight(0xffffff, 0xb9b1a3, 2.4);
@@ -217,10 +253,14 @@ function lights() {
   return [sky, sun];
 }
 
-/** An empty room of the given size and shape: floor, walls and lights, with nothing in it yet. */
+/** An empty room of the given size and shape: floor, walls, doors and windows, and lights, with nothing in it yet. */
 export function createRoomScene(room: Room): Scene {
   const scene = new Scene();
-  scene.add(room.shape ? shapedRoom(room) : emptyRoom(room), ...lights());
+  const group = room.shape ? shapedRoom(room) : emptyRoom(room);
+  // A room without doors and windows is the room it was before rooms had them (US-31).
+  const openings = doorsAndWindows(room);
+  if (openings.length > 0) group.add(...openings);
+  scene.add(group, ...lights());
   return scene;
 }
 

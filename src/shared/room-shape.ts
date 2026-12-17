@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { Point } from "./footprint";
 import { readDecimal, type NumberCheck } from "./numbers";
+import type { Opening } from "./openings";
 import { formatMetres, type RoomSize } from "./room";
 
 /**
@@ -44,10 +45,13 @@ export type RoomShape = z.infer<typeof roomShapeSchema>;
 /** The shapes that are not a rectangle, which are the ones a room has a `shape` for. */
 export type ShapedKind = RoomShape["kind"];
 
-/** A room: its overall size, and its shape if it is not a rectangle. */
-export type Room = RoomSize & { shape?: RoomShape };
-/** What the shape of the floor depends on: the overall size and the shape, not the height. */
-export type Floor = Pick<Room, "width_m" | "length_m" | "shape">;
+/** A room: its overall size, its shape if it is not a rectangle, and its doors and windows if it has any (US-31). */
+export type Room = RoomSize & { shape?: RoomShape; openings?: Opening[] };
+/**
+ * What the floor that furniture may stand on depends on: the overall size and the shape, not the height,
+ * and the doors, since the floor in front of a door is kept clear (US-31).
+ */
+export type Floor = Pick<Room, "width_m" | "length_m" | "shape" | "openings">;
 
 export const WALL_LETTERS = ["a", "b", "c", "d", "e", "f", "g", "h"] as const;
 export type WallLetter = (typeof WALL_LETTERS)[number];

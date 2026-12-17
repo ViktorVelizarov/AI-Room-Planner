@@ -260,3 +260,71 @@ describe("arrangeInRows in a room that is not a rectangle (US-30)", () => {
     expect(arrangeInRows({ ...room, shape: undefined }, pieces)).toEqual(arrangeInRows(room, pieces));
   });
 });
+
+describe("arrangeInRows with doors (US-31)", () => {
+  const door = (wall: "a" | "b" | "c" | "d" | "e" | "f", offset_m: number, width_m = 0.9) => ({ kind: "door" as const, wall, offset_m, width_m });
+  const pieces = [piece(200, 90), piece(80, 80), piece(100, 60), piece(150, 40), piece(40, 40), piece(50, 50), piece(80, 30), piece(160, 230)];
+
+  /**
+   * Whether a piece of the rows is clear of the floor in front of each door of the room. The rows keep their gap from it, but
+   * a piece that they would put past the front wall goes to the nearest free place, as in the fixing of a layout, which may
+   * touch it: the floor kept clear is the room that a door needs already.
+   */
+  const clearOfDoors = (shaped: Room, item: FurnitureItem, place: Placement) =>
+    (shaped.openings ?? [])
+      .filter((opening) => opening.kind === "door")
+      .every((opening) => {
+        // Worked out here for the walls these rooms have doors in: A along the back, C along the front, F along the left.
+        const { offset_m, width_m } = opening;
+        const depth = Math.min(width_m, 1);
+        const [halfWidth, halfLength] = [shaped.width_m / 2, shaped.length_m / 2];
+        const area =
+          opening.wall === "a"
+            ? { minX: -halfWidth + offset_m, maxX: -halfWidth + offset_m + width_m, minZ: -halfLength, maxZ: -halfLength + depth }
+            : opening.wall === "c"
+              ? { minX: halfWidth - offset_m - width_m, maxX: halfWidth - offset_m, minZ: halfLength - depth, maxZ: halfLength }
+              : { minX: -halfWidth, maxX: -halfWidth + depth, minZ: halfLength - offset_m - width_m, maxZ: halfLength - offset_m };
+        const [w, d] = [item.width_cm / 200, item.depth_cm / 200];
+        const gap = -1e-9;
+        return place.x_m + w <= area.minX - gap || place.x_m - w >= area.maxX + gap || place.z_m + d <= area.minZ - gap || place.z_m - d >= area.maxZ + gap;
+      });
+
+  it("starts the back row past a door in the back wall, the gap of the rows from the floor kept clear in front of it", () => {
+    // The door is from x = -1.5 to -0.6, so the sofa, 2 m wide, starts at -0.6 + 0.1 and its middle is at 0.5.
+    const withDoor: Room = { ...room, openings: [door("a", 0.5)] };
+    const [sofa] = arrangeInRows(withDoor, [piece(200, 90)]);
+
+    expect(sofa.x_m).toBeCloseTo(0.5, 6);
+    expect(sofa.z_m).toBeCloseTo(-1.95, 9);
+  });
+
+  it("puts every piece clear of the floor in front of each door, in the room and clear of each other, in a rectangle and in an L", () => {
+    // The L has 17 m2 of floor, too little for the rows of all the pieces with a big rug among them (which the rows treat as
+    // any other piece) and two doors: a piece that finds no free place stays where it was, so it has the others without the rug.
+    const rooms: [Room, FurnitureItem[]][] = [
+      [{ ...room, openings: [door("a", 0.5), door("c", 1.5)] }, pieces],
+      [{ ...room, openings: [door("a", 2.9, 1), door("c", 0.1, 1.8)] }, pieces],
+      [{ width_m: 4, length_m: 5, height_m: 2.5, shape: { kind: "l_shape", walls_m: { b: 2, c: 1.5 } }, openings: [door("a", 1), door("f", 1)] }, pieces.slice(0, 7)],
+    ];
+    for (const [each, pieces] of rooms) {
+      const places = arrangeInRows(each, pieces);
+      places.forEach((place, index) => {
+        expect(clearOfDoors(each, pieces[index], place), `${JSON.stringify(each.openings)} ${index}`).toBe(true);
+        const foot = { x_m: place.x_m, z_m: place.z_m, width_m: pieces[index].width_cm / 100, depth_m: pieces[index].depth_cm / 100, rotation_deg: 0 };
+        expect(outsideRoom(foot, each), `${index}`).toBe(0);
+      });
+      for (let a = 0; a < places.length; a++) {
+        for (let b = a + 1; b < places.length; b++) {
+          const footOf = (k: number) => ({ x_m: places[k].x_m, z_m: places[k].z_m, width_m: pieces[k].width_cm / 100, depth_m: pieces[k].depth_cm / 100, rotation_deg: 0 });
+          expect(overlap(footOf(a), footOf(b)), `${a} ${b}`).toBeNull();
+        }
+      }
+    }
+  });
+
+  it("is the rows it was for a room with windows only, or with an empty list", () => {
+    const before = arrangeInRows(room, pieces);
+    expect(arrangeInRows({ ...room, openings: [] }, pieces)).toEqual(before);
+    expect(arrangeInRows({ ...room, openings: [{ kind: "window", wall: "a", offset_m: 0, width_m: 4 }] }, pieces)).toEqual(before);
+  });
+});

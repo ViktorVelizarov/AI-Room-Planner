@@ -7,6 +7,7 @@ import type { FurnitureItem } from "../shared/furniture";
 import { toEntries, type FurnitureEntry } from "../shared/furniture-list";
 import type { RoomSize } from "../shared/room";
 import type { RoomDescription } from "../shared/room-description";
+import type { Room } from "../shared/room-shape";
 import { RoomSummary } from "./room-summary";
 
 afterEach(cleanup);
@@ -24,7 +25,7 @@ function Harness({
   onConfirm,
 }: {
   initial: FurnitureItem[];
-  roomSize: RoomSize;
+  roomSize: Room;
   onConfirm: (description: RoomDescription) => void;
 }) {
   const [entries, setEntries] = useState<FurnitureEntry[]>(toEntries(initial));
@@ -40,7 +41,7 @@ function Harness({
   );
 }
 
-const setup = (initial: FurnitureItem[], roomSize: RoomSize = size) => {
+const setup = (initial: FurnitureItem[], roomSize: Room = size) => {
   const onConfirm = vi.fn<(description: RoomDescription) => void>();
   render(<Harness initial={initial} roomSize={roomSize} onConfirm={onConfirm} />);
   const user = userEvent.setup();
@@ -158,5 +159,39 @@ describe("RoomSummary: continuing", () => {
 
     const lines = [...screen.getByRole("alert").querySelectorAll("p")].map((p) => p.textContent);
     expect(lines).toEqual([TOO_HIGH, EMPTY_LIST]);
+  });
+});
+
+describe("RoomSummary: the doors and windows (US-31)", () => {
+  const withOpenings: Room = {
+    ...size,
+    openings: [
+      { kind: "door", wall: "c", offset_m: 1, width_m: 0.9 },
+      { kind: "window", wall: "a", offset_m: 1, width_m: 1.2 },
+      { kind: "window", wall: "b", offset_m: 1, width_m: 1.2 },
+    ],
+  };
+
+  it("says how many there are and the walls they are in, under the size", () => {
+    setup([sofa], withOpenings);
+
+    const terms = screen.getAllByRole("term").map((term) => term.textContent);
+    const definitions = screen.getAllByRole("definition").map((definition) => definition.textContent);
+    expect(terms).toEqual(["Room size", "Doors and windows"]);
+    expect(definitions).toEqual(["6 × 4.5 m, 2.5 m high", "1 door in wall C and 2 windows in walls A and B"]);
+  });
+
+  it("says nothing about them when the room has none", () => {
+    setup([sofa]);
+
+    expect(screen.queryByText("Doors and windows")).toBeNull();
+  });
+
+  it("hands them on in the room description", async () => {
+    const { onConfirm, next } = setup([sofa], withOpenings);
+
+    await next();
+
+    expect(onConfirm.mock.calls[0][0].room).toEqual(withOpenings);
   });
 });

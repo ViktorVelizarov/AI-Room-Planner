@@ -1,6 +1,7 @@
 import { footprintBounds, intoPolygon, notFloorAround, outsideRoom, overlap, type Footprint } from "./footprint";
 import type { FurnitureItem } from "./furniture";
 import { describePiece, fitsAcrossAlong, footprintOf, isRug, normaliseRotation, type Pose } from "./layout";
+import { doorAreas, inDoorArea, outOfDoorArea } from "./openings";
 import type { Floor } from "./room-shape";
 
 /**
@@ -10,6 +11,8 @@ import type { Floor } from "./room-shape";
  * any that are still wrong, by looking for the nearest free place (`placeNearest`). `fixLayout` does
  * that in three attempts (US-22), and gives up when they have run out. It only turns a piece, to the
  * nearest quarter turn, when the turn the piece has does not work, and no piece is added or taken away.
+ * The floor in front of a door is kept clear (US-31), as the walls are kept: a piece in it is a problem,
+ * which the fixing moves out of it, except a rug, which may lie there.
  */
 
 /** What a layout needs to know about a piece of the list: what it is and how big. */
@@ -29,12 +32,14 @@ export type Problems = {
   overlaps: { a: number; b: number }[];
   /** Pieces that stick out through a wall, and by how much. */
   outside: { piece: number; metres: number }[];
+  /** Pieces that stand in the floor kept clear in front of a door (US-31), with the door's place among the doors, from 0. */
+  doorways: { piece: number; door: number }[];
 };
 
 /**
- * What is wrong with a layout: pieces that share floor, and pieces that go through a wall. A rug is
- * not checked against other pieces, but is kept in the room. With a `gap` or a `wallGap`, pieces
- * that are closer than that to each other or to a wall are counted too.
+ * What is wrong with a layout: pieces that share floor, pieces that go through a wall, and pieces that
+ * stand in front of a door. A rug is not checked against other pieces or doors, but is kept in the room.
+ * With a `gap` or a `wallGap`, pieces that are closer than that to each other or to a wall are counted too.
  */
 export function findProblems(pieces: readonly Piece[], poses: readonly Pose[], room: Floor, { gap = 0, wallGap = 0 } = {}): Problems {
   const feet = pieces.map((piece, index) => footprintOf(piece, poses[index]));
@@ -49,17 +54,22 @@ export function findProblems(pieces: readonly Piece[], poses: readonly Pose[], r
     const metres = outsideRoom(foot, room, wallGap);
     return metres > 0 ? [{ piece, metres }] : [];
   });
-  return { overlaps, outside };
+  const areas = doorAreas(room);
+  const doorways = feet.flatMap((foot, piece) =>
+    isRug(pieces[piece]) ? [] : areas.filter((area) => inDoorArea(foot, area)).map(({ door }) => ({ piece, door })),
+  );
+  return { overlaps, outside, doorways };
 }
 
-export const isValid = ({ overlaps, outside }: Problems) => overlaps.length === 0 && outside.length === 0;
+export const isValid = ({ overlaps, outside, doorways }: Problems) => overlaps.length === 0 && outside.length === 0 && doorways.length === 0;
 
 /** The problems as sentences, for a log or a message: "Sofa (item 1) overlaps Coffee table (item 3)." */
-export function describeProblems(pieces: readonly Piece[], { overlaps, outside }: Problems): string[] {
+export function describeProblems(pieces: readonly Piece[], { overlaps, outside, doorways }: Problems): string[] {
   const name = (index: number) => describePiece(pieces[index].label, index);
   return [
     ...overlaps.map(({ a, b }) => `${name(a)} overlaps ${name(b)}.`),
     ...outside.map(({ piece, metres }) => `${name(piece)} sticks out of the room by ${Math.round(metres * 100)} cm.`),
+    ...doorways.map(({ piece, door }) => `${name(piece)} stands in front of door ${door + 1}.`),
   ];
 }
 
@@ -74,16 +84,25 @@ function shiftInside(foot: Footprint, room: Floor, wallGap: number): { x: number
 /**
  * How far a footprint has to move to be inside the walls: back between the outer walls, and then out of
  * any part of the room that is not floor (US-30) by the shortest way, which is into the room. In a
- * rectangle it is only the first. A piece that cannot be in the room anywhere near may be moved to and
- * fro; what pushing leaves wrong is for the search for a free place.
+ * rectangle it is only the first. With `clearOfDoors` it is also moved out of the floor in front of each
+ * door (US-31), into the room or along the wall. A piece that cannot be in the room anywhere near may be
+ * moved to and fro; what pushing leaves wrong is for the search for a free place.
  */
-function pullInside(foot: Footprint, room: Floor, wallGap: number): { x: number; z: number } {
+function pullInside(foot: Footprint, room: Floor, wallGap: number, clearOfDoors: boolean): { x: number; z: number } {
   const shift = shiftInside(foot, room, wallGap);
+  const moved = () => ({ ...foot, x_m: foot.x_m + shift.x, z_m: foot.z_m + shift.z });
   for (const part of notFloorAround(room)) {
-    const into = intoPolygon({ ...foot, x_m: foot.x_m + shift.x, z_m: foot.z_m + shift.z }, part, wallGap);
+    const into = intoPolygon(moved(), part, wallGap);
     if (into) {
       shift.x += into.x * into.depth;
       shift.z += into.z * into.depth;
+    }
+  }
+  for (const area of clearOfDoors ? doorAreas(room) : []) {
+    const out = outOfDoorArea(moved(), area);
+    if (out) {
+      shift.x += out.x * out.depth;
+      shift.z += out.z * out.depth;
     }
   }
   return shift;
@@ -92,11 +111,11 @@ function pullInside(foot: Footprint, room: Floor, wallGap: number): { x: number;
 export type RepairOptions = { gap?: number; wallGap?: number; rounds?: number };
 
 /**
- * Fixes a layout by pushing. Each round pulls every piece back inside the walls and pushes apart
- * every two pieces that overlap, along the shortest way, the lighter piece (by footprint area)
- * moving the further. It stops when a round changes nothing, or after `rounds`. Pieces are not
- * turned, and a rug is only kept in the room. It keeps the arrangement of the AI best, but it can
- * get stuck: it only pushes the shortest way, so pieces that have to be spread another way are not.
+ * Fixes a layout by pushing. Each round pulls every piece back inside the walls and out of the floor in
+ * front of the doors, and pushes apart every two pieces that overlap, along the shortest way, the lighter
+ * piece (by footprint area) moving the further. It stops when a round changes nothing, or after `rounds`.
+ * Pieces are not turned, and a rug is only kept in the room. It keeps the arrangement of the AI best, but
+ * it can get stuck: it only pushes the shortest way, so pieces that have to be spread another way are not.
  */
 export function repair(pieces: readonly Piece[], poses: readonly Pose[], room: Floor, { gap = FIX_PIECE_GAP_M, wallGap = FIX_WALL_GAP_M, rounds = 300 }: RepairOptions = {}) {
   const moved = poses.map((pose) => ({ ...pose }));
@@ -104,7 +123,7 @@ export function repair(pieces: readonly Piece[], poses: readonly Pose[], room: F
   for (let round = 0; round < rounds; round++) {
     let changed = false;
     moved.forEach((pose, index) => {
-      const shift = pullInside(footprintOf(pieces[index], pose), room, wallGap);
+      const shift = pullInside(footprintOf(pieces[index], pose), room, wallGap, !isRug(pieces[index]));
       if (shift.x !== 0 || shift.z !== 0) {
         pose.x_m += shift.x;
         pose.z_m += shift.z;
@@ -136,10 +155,10 @@ const searchStep = (room: Floor) => Math.max(0.05, Math.sqrt(room.width_m * room
 
 /**
  * Fixes a layout by looking for free places. The biggest pieces are looked at first. A piece that is
- * fine where it was put, inside the walls and clear of the pieces already placed, stays there; any
- * other goes to the nearest place that is fine, looking at places `step` apart around where it was
- * put. Pieces are not turned, and a rug is only kept in the room. A piece that finds no place stays
- * where it was, and is listed in `unplaced`.
+ * fine where it was put, inside the walls, out of the floor in front of the doors and clear of the pieces
+ * already placed, stays there; any other goes to the nearest place that is fine, looking at places `step`
+ * apart around where it was put. Pieces are not turned, and a rug is only kept in the room. A piece that
+ * finds no place stays where it was, and is listed in `unplaced`.
  */
 export function placeNearest(pieces: readonly Piece[], poses: readonly Pose[], room: Floor, { gap = FIX_PIECE_GAP_M, wallGap = FIX_WALL_GAP_M, step = searchStep(room) }: SearchOptions = {}) {
   const placed = poses.map((pose) => ({ ...pose }));
@@ -149,13 +168,15 @@ export function placeNearest(pieces: readonly Piece[], poses: readonly Pose[], r
 
   // The circle around each footprint, so that pieces that are far apart are not looked at closely. With the gap a corner reaches 0.7 gap further, in each of the two.
   const reach = pieces.map((piece) => Math.hypot(piece.width_cm, piece.depth_cm) / 200);
+  const doors = doorAreas(room);
   const fine = (index: number, pose: Pose) => {
     // The middle of a piece that is in the room is in the room, which rules out most places at once.
     if (Math.abs(pose.x_m) > room.width_m / 2 || Math.abs(pose.z_m) > room.length_m / 2) return false;
     const foot = footprintOf(pieces[index], pose);
     if (outsideRoom(foot, room, wallGap) > 0) return false;
-    // A rug only has to be in the room: the other pieces may stand on it.
+    // A rug only has to be in the room: the other pieces may stand on it, and it may lie in front of a door.
     if (isRug(pieces[index])) return true;
+    if (doors.some((area) => inDoorArea(foot, area))) return false;
     return standing.every((other) => {
       const near = reach[index] + reach[other] + Math.SQRT2 * gap;
       if ((pose.x_m - placed[other].x_m) ** 2 + (pose.z_m - placed[other].z_m) ** 2 >= near * near) return true;
@@ -192,7 +213,7 @@ export function placeNearest(pieces: readonly Piece[], poses: readonly Pose[], r
   const order = pieces.map((_, index) => index).sort((a, b) => pieces[b].width_cm * pieces[b].depth_cm - pieces[a].width_cm * pieces[a].depth_cm);
   for (const index of order) {
     if (isRug(pieces[index])) {
-      const shift = pullInside(footprintOf(pieces[index], placed[index]), room, wallGap);
+      const shift = pullInside(footprintOf(pieces[index], placed[index]), room, wallGap, false);
       placed[index].x_m += shift.x;
       placed[index].z_m += shift.z;
       // In a rectangle that is always enough. Out of a part of a room that is not floor, a pull can take a
@@ -227,7 +248,7 @@ export function adjustedPieces(before: readonly Pose[], after: readonly Pose[]):
 }
 
 export type FixResult = {
-  /** Whether the layout is fine now: no pieces in each other and none through a wall. */
+  /** Whether the layout is fine now: no pieces in each other, none through a wall and none in front of a door. */
   ok: boolean;
   /** The layout as far as it could be fixed. */
   poses: Pose[];
@@ -255,7 +276,7 @@ const ATTEMPT_GAPS = [
 /** How many attempts are made to fix a layout, one after the other, before it is given up (US-22 AC3). */
 export const FIX_ATTEMPTS = ATTEMPT_GAPS.length;
 
-const countProblems = (problems: Problems) => problems.overlaps.length + problems.outside.length;
+const countProblems = (problems: Problems) => problems.overlaps.length + problems.outside.length + problems.doorways.length;
 
 /** The layout with every turn made the nearest quarter turn: 0, 90, 180 or 270. */
 const squared = (poses: readonly Pose[]): Pose[] =>

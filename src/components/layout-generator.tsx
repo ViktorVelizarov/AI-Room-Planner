@@ -2,7 +2,7 @@
 
 import { useId, useState } from "react";
 import { requestLayout, type LayoutFailure } from "../client/layout-client";
-import type { Calls, StyledLayout, StyleFailure, StyleResult } from "../shared/api";
+import type { StyledLayout, StyleFailure, StyleResult } from "../shared/api";
 import { crowdedWarning, describeFacing, describePiece, whyNoLayoutIsPossible } from "../shared/layout";
 import { LAYOUT_STYLES, STYLE_NAMES, type LayoutStyle } from "../shared/layout-styles";
 import type { RoomDescription } from "../shared/room-description";
@@ -52,7 +52,6 @@ export function LayoutGenerator({
   onShow: (style: LayoutStyle) => void;
 }) {
   const [state, setState] = useState<State>({ status: "idle" });
-  const [calls, setCalls] = useState<Calls | null>(null);
 
   const loading = state.status === "loading";
   // Why layouts cannot be made, which is known without asking the AI, and a warning that it may not work.
@@ -71,11 +70,9 @@ export function LayoutGenerator({
       : [];
     const outcome = await requestLayout(description, { styles, existing });
     if (outcome.ok) {
-      setCalls(outcome.data.calls);
       onResults(outcome.data.results, !styles);
       setState({ status: "idle" });
     } else {
-      if (outcome.failure.calls) setCalls(outcome.failure.calls);
       setState({ status: "failed", failure: outcome.failure, styles: wanted });
     }
   }
@@ -173,12 +170,6 @@ export function LayoutGenerator({
           )}
         </div>
       )}
-
-      {calls && (
-        <p className="text-xs text-zinc-500 dark:text-zinc-400">
-          AI calls used this session: {calls.used} of {calls.limit}
-        </p>
-      )}
     </section>
   );
 }
@@ -264,7 +255,7 @@ function LayoutCard({
   );
 }
 
-/** A style that has no layout: why, and a button to make it again, unless asking again cannot help. */
+/** A style that has no layout: why, and a button to make it again. */
 function FailedCard({
   failure,
   busy,
@@ -290,23 +281,21 @@ function FailedCard({
         </h5>
         <p className="mt-1">{failure.message}</p>
       </div>
-      {failure.code !== "limit_reached" && (
-        <button
-          type="button"
-          aria-describedby={nameId}
-          onClick={onTryAgain}
-          disabled={busy}
-          className="flex shrink-0 items-center gap-2 rounded-full border border-red-900/30 px-4 py-1.5 font-medium hover:bg-red-900/10 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 disabled:cursor-not-allowed disabled:opacity-50 dark:border-red-100/30 dark:hover:bg-red-100/10"
-        >
-          {making && (
-            <span
-              aria-hidden="true"
-              className="size-4 animate-spin rounded-full border-2 border-red-900/30 border-t-red-900 motion-reduce:animate-none dark:border-red-100/30 dark:border-t-red-100"
-            />
-          )}
-          {making ? "Generating…" : "Try again"}
-        </button>
-      )}
+      <button
+        type="button"
+        aria-describedby={nameId}
+        onClick={onTryAgain}
+        disabled={busy}
+        className="flex shrink-0 items-center gap-2 rounded-full border border-red-900/30 px-4 py-1.5 font-medium hover:bg-red-900/10 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 disabled:cursor-not-allowed disabled:opacity-50 dark:border-red-100/30 dark:hover:bg-red-100/10"
+      >
+        {making && (
+          <span
+            aria-hidden="true"
+            className="size-4 animate-spin rounded-full border-2 border-red-900/30 border-t-red-900 motion-reduce:animate-none dark:border-red-100/30 dark:border-t-red-100"
+          />
+        )}
+        {making ? "Generating…" : "Try again"}
+      </button>
     </div>
   );
 }

@@ -1,4 +1,5 @@
 import type { Point } from "../shared/footprint";
+import { doorClearDepth, listed, openingNames, placeOpening } from "../shared/openings";
 import { formatMetres } from "../shared/room";
 import { defaultShape, floorArea, inwards, roomCorners, roomWalls, SHAPE_NAMES, type Room, type RoomShapeKind, type Wall } from "../shared/room-shape";
 
@@ -110,14 +111,56 @@ export function placeLabels(walls: readonly Wall[], toDrawing: (point: Point) =>
   return placed;
 }
 
-/** A list for a sentence: "A, B and C". */
-const listed = (items: string[]) => (items.length < 2 ? items.join("") : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`);
+/** How far inside the room the mark of a window is written, in the units of the drawing. */
+const WINDOW_MARK_GAP = 11;
+
+/** The short mark of a door or a window in the drawing, from its name: "D1" for "Door 1", "W2" for "Window 2". */
+export const openingMark = (name: string) => `${name[0]}${name.slice(name.indexOf(" ") + 1)}`;
 
 /**
- * A room that is not a rectangle (US-30) seen from above: its outline, in its overall rectangle, with the
- * letter and the length of every wall next to it, outside the room, as the fields of the walls name them.
+ * The doors and windows of a room in the drawing (US-31): each one over its wall, a door brown with the
+ * floor in front of it that is kept clear dashed, and a window blue with the line of its glass, each with
+ * its mark inside the room. `names` are what they are called in the list, which their marks are made from.
  */
-function ShapedOutline({ room }: { room: Room }) {
+function DoorsAndWindows({ room, names, toDrawing, scale }: { room: Room; names: readonly string[]; toDrawing: (point: Point) => { x: number; y: number }; scale: number }) {
+  return (room.openings ?? []).map((opening, index) => {
+    const placed = placeOpening(room, opening);
+    if (!placed) return null;
+    const [a, b] = [toDrawing(placed.from), toDrawing(placed.to)];
+    const into = inwards(placed.wall);
+    const middle = { x: (placed.from.x + placed.to.x) / 2, z: (placed.from.z + placed.to.z) / 2 };
+    const inside = (point: Point, metres: number) => toDrawing({ x: point.x + into.x * metres, z: point.z + into.z * metres });
+    const door = opening.kind === "door";
+    const depth = doorClearDepth(opening.width_m);
+    // A door's mark is in the middle of the floor kept clear in front of it, a window's a little way into the room.
+    const mark = inside(middle, door ? depth / 2 : WINDOW_MARK_GAP / scale);
+    return (
+      <g key={index} data-opening={names[index]}>
+        {door && (
+          <polygon
+            points={[a, b, inside(placed.to, depth), inside(placed.from, depth)].map(({ x, y }) => `${x},${y}`).join(" ")}
+            strokeWidth={1}
+            strokeDasharray="3 2"
+            className="fill-amber-800/10 stroke-amber-800 dark:fill-amber-600/20 dark:stroke-amber-600"
+          />
+        )}
+        <line x1={a.x} y1={a.y} x2={b.x} y2={b.y} strokeWidth={5} className={door ? "stroke-amber-800 dark:stroke-amber-600" : "stroke-sky-600 dark:stroke-sky-400"} />
+        {!door && <line x1={a.x} y1={a.y} x2={b.x} y2={b.y} strokeWidth={1.5} className="stroke-white dark:stroke-zinc-900" />}
+        <text x={mark.x} y={mark.y} textAnchor="middle" dominantBaseline="middle" className="fill-current text-[9px] font-semibold">
+          {openingMark(names[index])}
+        </text>
+      </g>
+    );
+  });
+}
+
+/**
+ * A room seen from above with every wall lettered: a room that is not a rectangle (US-30), and a rectangle
+ * that has doors or windows (US-31), whose walls they are in. It draws the outline, in the overall
+ * rectangle, with the letter and the length of every wall next to it, outside the room, as the fields of
+ * the walls name them, and the doors and windows, which `names` names as the list of them does.
+ */
+function LetteredOutline({ room, names }: { room: Room; names: readonly string[] }) {
   const { width_m, length_m, height_m, shape } = room;
   const box = fitRoom(width_m, length_m);
   const scale = box.width / width_m;
@@ -127,16 +170,24 @@ function ShapedOutline({ room }: { room: Room }) {
   const width = formatMetres(width_m);
   const length = formatMetres(length_m);
   const named = walls.map(({ letter, length_m: wall }) => `${letter.toUpperCase()} ${formatMetres(wall)} m`);
+  const openings = room.openings ?? [];
+  const title = shape
+    ? `Top-down outline of the room: ${SHAPE_NAMES[shape.kind]}, ${width} metres wide and ${length} metres long overall.`
+    : `Top-down outline of the room, ${width} metres wide and ${length} metres long.`;
+  const where = openings.map(
+    (opening, index) => ` ${names[index]} is in wall ${opening.wall.toUpperCase()}, ${formatMetres(opening.offset_m)} m from its left end, ${formatMetres(opening.width_m)} m wide.`,
+  );
 
   return (
     <figure className="flex flex-col items-center gap-2">
       <svg
         viewBox={`0 0 ${VIEW.width} ${VIEW.height}`}
         role="img"
-        aria-label={`Top-down outline of the room: ${SHAPE_NAMES[shape!.kind]}, ${width} metres wide and ${length} metres long overall. Going round from the back left corner, the walls are ${listed(named)}.`}
+        aria-label={`${title} Going round from the back left corner, the walls are ${listed(named)}.${where.join("")}`}
         className="w-full max-w-sm"
       >
         <path d={outline} strokeWidth={2} strokeLinejoin="round" className="fill-black/5 stroke-current dark:fill-white/10" />
+        <DoorsAndWindows room={room} names={names} toDrawing={toDrawing} scale={scale} />
         {placeLabels(walls, toDrawing).map((label, index) => (
           <text
             key={label.letter}
@@ -150,17 +201,29 @@ function ShapedOutline({ room }: { room: Room }) {
           </text>
         ))}
       </svg>
-      <figcaption className="text-xs text-zinc-500 dark:text-zinc-400">
-        Seen from above, {width} × {length} m overall, {formatMetres(floorArea(room))} m² of floor. Ceiling height{" "}
-        {formatMetres(height_m)} m.
+      <figcaption className="text-center text-xs text-zinc-500 dark:text-zinc-400">
+        {shape ? (
+          <>
+            Seen from above, {width} × {length} m overall, {formatMetres(floorArea(room))} m² of floor. Ceiling height{" "}
+            {formatMetres(height_m)} m.
+          </>
+        ) : (
+          <>Seen from above. Ceiling height {formatMetres(height_m)} m.</>
+        )}
+        {openings.length > 0 && " Doors are brown, with the floor that is kept clear in front of them dashed, and windows blue."}
       </figcaption>
     </figure>
   );
 }
 
-/** A simple view of the room from above, to check that its size, and its shape, look right. */
-export function RoomOutline(room: Room) {
-  if (room.shape) return <ShapedOutline room={room} />;
+/**
+ * A simple view of the room from above, to check that its size, its shape and its doors and windows look
+ * right. `names` are what its doors and windows are called in the list of them, if not their own names.
+ */
+export function RoomOutline({ names, ...room }: Room & { names?: readonly string[] }) {
+  if (room.shape || (room.openings && room.openings.length > 0)) {
+    return <LetteredOutline room={room} names={names ?? openingNames(room.openings ?? [])} />;
+  }
   const { width_m, length_m, height_m } = room;
   const drawn = fitRoom(width_m, length_m);
   const width = formatMetres(width_m);

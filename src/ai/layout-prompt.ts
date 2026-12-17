@@ -2,7 +2,9 @@ import { formatMetres } from "../shared/room";
 import { floorCoverage } from "../shared/layout";
 import { MIN_MOVE_M, STYLE_NAMES, type LayoutStyle, type MadeLayout } from "../shared/layout-styles";
 import type { RoomDescription } from "../shared/room-description";
-import { floorArea, notFloor, roomWalls, wallFacing, type Room, type RoomShape } from "../shared/room-shape";
+import type { Point } from "../shared/footprint";
+import { doorAreas, listed, openingHeights, openingNames, placeOpening, wallSide } from "../shared/openings";
+import { floorArea, notFloor, roomWalls, wallFacing, type Room, type RoomShape, type Wall } from "../shared/room-shape";
 import type { LayoutOptions } from "./types";
 
 // The wording of the research notes (docs/overlap-avoidance.md, "For US-19"), with the rotation
@@ -19,10 +21,13 @@ const INSIDE = "Every piece is completely inside the room, and no two pieces ove
 /** The first rule for a room that is not a rectangle (US-30), where a piece can be inside the overall rectangle and still not in the room. */
 const INSIDE_SHAPED = "Every piece is completely inside the room: on the floor, with no part of it in the part that is NOT FLOOR and none through a wall. No two pieces overlap.";
 
-const rules = (inside: string) => `THE RULES (the program checks them)
+/** The rule for the floor in front of the doors (US-31), which the program checks as it checks the walls. */
+const DOORS_RULE = "4. Keep the floor in front of every door clear: no part of any piece but a rug may be in an area marked KEEP CLEAR.";
+
+const rules = (inside: string, doors: boolean) => `THE RULES (the program checks them)
 1. ${inside} The footprint of a piece is a rectangle: its width x depth, turned by its rotation. The one exception is a rug: other pieces may stand on it.
 2. Leave at least 10 cm between two pieces. A piece may stand against a wall, with its footprint 2 cm from the wall.
-3. Use exactly the pieces of the list, each once, with the same number and type. Do not add a piece and do not leave one out.`;
+3. Use exactly the pieces of the list, each once, with the same number and type. Do not add a piece and do not leave one out.${doors ? `\n${DOORS_RULE}` : ""}`;
 
 const ARRANGING = `HOW TO ARRANGE THEM
 - Put big pieces against the walls, with their backs to the wall and their fronts towards the room: the head of a bed, a sofa, a dresser, a bookshelf, a TV stand, a desk.
@@ -31,6 +36,11 @@ const ARRANGING = `HOW TO ARRANGE THEM
 - Work area: the desk is against a wall, and the office chair is on its front side, turned towards the desk (the chair's rotation is the desk's plus 180 degrees).
 - Dining area: the dining table is in free space, with the dining chairs round it, each turned towards the table, and a rug under the table and the chairs.
 - Keep a clear path, at least 70 cm wide, to walk between the pieces and through the room. Do not push everything into one row along one wall if the room is bigger than that, and do not block the middle of the room unless the room is too small to avoid it.`;
+
+/** How to arrange the furniture round the doors and the windows (US-31). The program does not check this, beyond the floor in front of a door. */
+const DOORS_ADVICE = `- Doors: keep a way at least 70 cm wide from each door into the room, and between the doors if there are more, so that nobody has to walk round a piece to come in. A bed is best where whoever lies in it can see the door without being right in front of it.`;
+const windowsAdvice = (sill_cm: number) =>
+  `- Windows: a piece that is higher than the bottom of a window (${sill_cm} cm above the floor) must not stand in front of it, so that it does not block the light; a lower piece, such as a sofa, a bed, a desk or a low table, may stand under a window. Do not put the TV stand in front of a window, since light behind a screen makes it hard to watch, and give a desk a place near a window, with the daylight from the side if the room allows it.`;
 
 const FRONTS = `The front of a piece is the side that people use it from: the side you sit down from on a sofa, an armchair or a chair, and the way the person sitting faces; the screen side of a TV stand; the side with the drawers or doors on a nightstand, a dresser or a desk; the open side of a bookshelf; the foot of a bed (its headboard is at the back). A table, a rug or a lamp has no front: keep it parallel to the walls.`;
 
@@ -125,7 +135,50 @@ The room is ${SHAPE_WORDS[room.shape.kind]}. It fits in a rectangle ${width} m w
 NOT FLOOR: ${notFloorWords(room).join("; ")}. That part is behind walls, outside the room, so no part of any piece may be there.
 THE WALLS, going round the room from its back left corner:
 ${walls.join("\n")}
-Every piece stands on the floor, which is ${formatMetres(floorArea(room))} square metres. The room has no doors or windows that you need to plan around.`;
+Every piece stands on the floor, which is ${formatMetres(floorArea(room))} square metres.${room.openings?.length ? "" : " The room has no doors or windows that you need to plan around."}`;
+}
+
+/** The wall a door or a window is in, as the room section names it: "the back wall" of a rectangle, and "wall C" of any other shape, whose walls are listed by their letters. */
+function wallWords(room: Room, wall: Wall): string {
+  return room.shape ? `wall ${wall.letter.toUpperCase()}` : `the ${wallSide(room, wall)} wall`;
+}
+
+/** An area of the floor in the numbers of the answer: by where it is in x and z if its sides are along them, else by its corners. */
+function areaWords(corners: readonly Point[]): string {
+  const square = corners.every((corner, index) => {
+    const next = corners[(index + 1) % corners.length];
+    return Math.abs(corner.x - next.x) < 1e-9 || Math.abs(corner.z - next.z) < 1e-9;
+  });
+  if (!square) return `the area with the corners (x, z) = ${listed(corners.map(({ x, z }) => `(${metres(x)}, ${metres(z)})`))}`;
+  const [xs, zs] = [corners.map(({ x }) => x), corners.map(({ z }) => z)];
+  return `x from ${metres(Math.min(...xs))} to ${metres(Math.max(...xs))} and z from ${metres(Math.min(...zs))} to ${metres(Math.max(...zs))}`;
+}
+
+/**
+ * The doors and windows of the room (US-31): where each one is, by the two ends of it in the numbers of
+ * the answer, and for a door the floor in front of it that is kept clear, which the program checks; for a
+ * window, how high it is, for the advice on what may stand under it. A kind the room has none of is said,
+ * so that the model does not make one up.
+ */
+function openingsSection(room: Room): string {
+  const openings = room.openings ?? [];
+  const names = openingNames(openings);
+  const areas = doorAreas(room);
+  let doors = 0;
+  const lines = openings.map((opening, index) => {
+    const placed = placeOpening(room, opening)!;
+    const where = `- ${names[index]} is in ${wallWords(room, placed.wall)}, from (x, z) = (${metres(placed.from.x)}, ${metres(placed.from.z)}) to (${metres(placed.to.x)}, ${metres(placed.to.z)}), ${formatMetres(opening.width_m)} m wide.`;
+    if (opening.kind === "window") {
+      const { bottom, top } = openingHeights("window", room.height_m);
+      return `${where} It is from ${formatMetres(bottom)} m to ${formatMetres(top)} m above the floor.`;
+    }
+    const door = doors++;
+    const area = areas.find((each) => each.door === door)!;
+    return `${where} KEEP CLEAR the floor in front of it, where the door opens and people walk in: ${areaWords(area.corners)}.`;
+  });
+  const has = (kind: string) => openings.some((opening) => opening.kind === kind);
+  const none = !has("door") ? "The room has no doors that you need to plan around." : !has("window") ? "The room has no windows that you need to plan around." : null;
+  return ["DOORS AND WINDOWS", ...lines, ...(none ? [none] : [])].join("\n");
 }
 
 /** The part of the prompt that says what is wrong with the answer that came before, when there was one. */
@@ -133,8 +186,11 @@ const retryNote = (reason: string) =>
   `YOUR PREVIOUS ANSWER COULD NOT BE USED: ${reason}\nAnswer again, from the start. Check the rules and the format before you answer.`;
 
 /**
- * The instructions for the model: the room, the list of furniture, what to answer, the rules and
- * how to arrange it. After an answer that could not be used, `feedback` says why, so that the second
+ * The instructions for the model: the room and its doors and windows, the list of furniture, what to
+ * answer, the rules and how to arrange it. A room without doors and windows is told that it has none,
+ * and its prompt is the one it had before rooms could have them (US-31). With windows, the list gives
+ * the height of each piece, which says whether it may stand under one. After an answer that could not
+ * be used, `feedback` says why, so that the second
  * try can do better than the first. With a `style` the layout is asked for in that style, with a
  * description of its idea in the answer, and with what it has to differ from: the styles that are
  * made `alongside` it, which it cannot see, or the layouts that are already made (`avoid`), which it
@@ -152,7 +208,13 @@ export function buildLayoutPrompt(
   const count = furniture.length;
   const coverage = Math.round(floorCoverage({ room, furniture }) * 100);
 
-  const list = furniture.map((item, index) => `${index}: ${item.label}, ${item.width_cm} x ${item.depth_cm} cm`).join("\n");
+  // With windows, how high each piece is decides whether it may stand under one (US-31).
+  const openings = room.openings ?? [];
+  const doors = openings.some((opening) => opening.kind === "door");
+  const windows = openings.some((opening) => opening.kind === "window");
+  const list = furniture
+    .map((item, index) => `${index}: ${item.label}, ${item.width_cm} x ${item.depth_cm} cm${windows ? `, ${item.height_cm} cm high` : ""}`)
+    .join("\n");
 
   // A worked example, with the numbers of this room, since the half depth of a piece is what is easiest to forget.
   const example = [
@@ -169,17 +231,18 @@ export function buildLayoutPrompt(
 The room is ${width} m wide and ${length} m long. Every position is in metres from the middle of the floor, (0, 0):
 - x runs across the room: -${halfWidth} is the left wall and ${halfWidth} is the right wall.
 - z runs along the room: -${halfLength} is the back wall and ${halfLength} is the front wall. People look at the room from the front wall towards the back wall.
-Every piece stands on the floor. The room has no doors or windows that you need to plan around.`,
+Every piece stands on the floor.${openings.length > 0 ? "" : " The room has no doors or windows that you need to plan around."}`,
+    ...(openings.length > 0 ? [openingsSection(room)] : []),
     `THE FURNITURE
-Each piece has a number, a type and the size of its footprint on the floor, width x depth in cm. The width is across its front and the depth is from its front to its back. The pieces cover about ${coverage}% of the floor.
+Each piece has a number, a type${windows ? ", the size of its footprint on the floor, width x depth in cm, and its height" : " and the size of its footprint on the floor, width x depth in cm"}. The width is across its front and the depth is from its front to its back. The pieces cover about ${coverage}% of the floor.
 ${list}`,
     `WHAT TO ANSWER FOR EACH PIECE
 - x_m and z_m: where the MIDDLE of the footprint of the piece is.
 - rotation_deg: which way the FRONT of the piece faces. 0 faces the front wall (+z), 90 faces the right wall (+x), 180 faces the back wall (-z) and 270 faces the left wall (-x). Use these four, unless a piece is deliberately angled, for example an armchair turned 45 degrees towards a sofa. A piece turned 90 or 270 degrees has its width along z and its depth along x.
 ${FRONTS}
 ${example}`,
-    rules(shape ? INSIDE_SHAPED : INSIDE),
-    ARRANGING,
+    rules(shape ? INSIDE_SHAPED : INSIDE, doors),
+    [ARRANGING, ...(doors ? [DOORS_ADVICE] : []), ...(windows ? [windowsAdvice(Math.round(openingHeights("window", room.height_m).bottom * 100))] : [])].join("\n"),
     ...(style ? styleSection(style, alongside, avoid) : []),
     `THE ANSWER
 Answer with JSON only: an object ${style ? `with a "description" (one or two plain sentences that say the idea of this layout, for the person whose room it is: no piece numbers and no coordinates) and ` : "with "}a "pieces" list of exactly ${count} ${count === 1 ? "entry, for piece 0" : `entries, one for each number from 0 to ${count - 1}`}. Each entry has "index" (the number of the piece), "label" (its type), "x_m", "z_m" and "rotation_deg". Give positions to 2 decimals.`,

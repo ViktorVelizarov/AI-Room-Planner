@@ -4,7 +4,7 @@ import {
   MissingApiKeyError,
   RoomTooFullError,
   generateLayouts,
-  generateLayoutWithGemini,
+  generateLayoutWithAi,
   type GenerateLayoutFn,
   type StyleOutcome,
 } from "../ai";
@@ -12,14 +12,6 @@ import type { ApiErrorCode, ApiFailure, LayoutsResponse, StyleFailure, StyleFail
 import { FIX_ATTEMPTS } from "../shared/layout-fix";
 import { STYLE_NAMES, type LayoutStyle } from "../shared/layout-styles";
 import { checkLayoutsRequest } from "../shared/layouts-request";
-import {
-  CallLimitError,
-  callsCookie,
-  getCallLimit,
-  limitCalls,
-  limitMessage,
-  readCalls,
-} from "./call-limit";
 
 // A room description with the most pieces there can be is a few kilobytes, and so are the layouts that are already made.
 const MAX_BODY_BYTES = 64 * 1024;
@@ -27,23 +19,29 @@ const MAX_BODY_BYTES = 64 * 1024;
 type Options = {
   /** The model call. Replaced in tests so they need no network. */
   generate?: GenerateLayoutFn;
-  getLimit?: () => number;
 };
 
+/** What a layout that could not be fixed still had wrong, in words for the user: in a room with doors, a piece can also be in front of one (US-31). */
+const stillWrong = (doors: boolean) =>
+  doors ? "furniture overlapping, sticking out of the room or standing in front of a door" : "furniture overlapping, or sticking out of the room";
+
 /** What a style that has no layout is told, for the user: the cause, in a sentence. The details stay in the server log. */
-function styleFailureMessage(style: LayoutStyle, failure: StyleFailureCode, calls: { limit: number }, similar?: { own: number; needed: number; pieces: number }): string {
+function styleFailureMessage(
+  style: LayoutStyle,
+  failure: StyleFailureCode,
+  similar?: { own: number; needed: number; pieces: number },
+  doors = false,
+): string {
   const name = STYLE_NAMES[style];
   switch (failure) {
     case "invalid_answer":
       return `The AI could not make a usable ${name} layout this time.`;
     case "layout_has_overlaps":
-      return `The ${name} layout still had furniture overlapping, or sticking out of the room, after ${FIX_ATTEMPTS} attempts to fix it, so it is not shown. Try again, or check the size of the room and of the furniture.`;
+      return `The ${name} layout still had ${stillWrong(doors)}, after ${FIX_ATTEMPTS} attempts to fix it, so it is not shown. Try again, or check the size of the room and of the furniture.`;
     case "too_similar":
       return similar
         ? `The ${name} layout was too much like the others: only ${similar.own} of ${similar.pieces} pieces ${similar.own === 1 ? "was" : "were"} in a different place, and at least ${similar.needed} ${similar.needed === 1 ? "is" : "are"} needed.`
         : `The ${name} layout was too much like the others.`;
-    case "limit_reached":
-      return limitMessage(calls.limit);
     case "timed_out":
       return `The AI took too long to make the ${name} layout. Please try again.`;
     case "ai_unavailable":
@@ -51,11 +49,10 @@ function styleFailureMessage(style: LayoutStyle, failure: StyleFailureCode, call
   }
 }
 
-/** The code of a style that has no layout, from what happened. A failure of the call itself is told apart here, where the session's limit and the key are known. */
+/** The code of a style that has no layout, from what happened. A failure of the call itself is told apart here, where the key is known. */
 function failureCode(outcome: Extract<StyleOutcome, { ok: false }>): StyleFailureCode | "server_misconfigured" {
   const { failure } = outcome;
   if (failure.code !== "error") return failure.code;
-  if (failure.error instanceof CallLimitError) return "limit_reached";
   if (failure.error instanceof AiTimeoutError) return "timed_out";
   if (failure.error instanceof MissingApiKeyError) return "server_misconfigured";
   return "ai_unavailable";
@@ -75,7 +72,6 @@ function logFailure(outcome: Extract<StyleOutcome, { ok: false }>) {
       console.error(`[layout] ${style}: too like the other layouts: ${failure.own} of ${failure.pieces} pieces in places of their own, ${failure.needed} needed.`);
       break;
     case "error":
-      if (failure.error instanceof CallLimitError) break;
       if (failure.error instanceof AiTimeoutError) {
         console.error(`[layout] ${style}: ${failure.error.message}`, failure.error.cause);
         break;
@@ -89,37 +85,22 @@ function logFailure(outcome: Extract<StyleOutcome, { ok: false }>) {
  * Builds the POST handler for /api/layout: a room description in (the room size and the furniture
  * list), with the styles to make (all three if none are given), and a layout in each style out (a
  * place and a turn for every piece, in the order of the list, with the name of the style and a
- * description of its idea). The styles are made at the same time, with one count of the session's
- * model calls that all of them share, and each succeeds or fails on its own: the answer has a result
+ * description of its idea). The styles are made at the same time,
+ * and each succeeds or fails on its own: the answer has a result
  * for each style, as long as at least one style has a layout. If none has, the answer is an error, as
- * it was for a single layout. A request that is over the limit, is not valid, or is for a room that
+ * it was for a single layout. A request that is not valid, or is for a room that
  * cannot hold its furniture is answered before anything is sent to the AI provider. Error messages are
  * written for the user; details (provider errors, keys, what was wrong with an answer) stay in the
  * server log.
  */
 export function createLayoutHandler({
-  generate = generateLayoutWithGemini,
-  getLimit = getCallLimit,
+  generate = generateLayoutWithAi,
 }: Options = {}) {
   return async function POST(request: Request): Promise<Response> {
-    const calls = readCalls(request, getLimit());
-    const callsAtStart = calls.used;
-
-    const respond = (body: LayoutsResponse | ApiFailure, status: number) => {
-      const headers = new Headers({ "Cache-Control": "no-store" });
-      // Only when calls were made: otherwise the browser already has the right value.
-      if (calls.used !== callsAtStart) {
-        headers.append("Set-Cookie", callsCookie(calls));
-      }
-      return Response.json(body, { status, headers });
-    };
+    const respond = (body: LayoutsResponse | ApiFailure, status: number) =>
+      Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
     const fail = (code: ApiErrorCode, message: string, status: number) =>
-      respond({ error: { code, message }, calls: { ...calls } }, status);
-
-    // Cheapest check first: no need to read a request for a session that is used up.
-    if (calls.used >= calls.limit) {
-      return fail("limit_reached", limitMessage(calls.limit), 429);
-    }
+      respond({ error: { code, message } }, status);
 
     const tooLarge = () => fail("invalid_description", "The room description is too large.", 413);
     if (Number(request.headers.get("content-length")) > MAX_BODY_BYTES) return tooLarge();
@@ -140,7 +121,7 @@ export function createLayoutHandler({
 
     let outcomes: StyleOutcome[];
     try {
-      outcomes = await generateLayouts(checked.request.description, checked.request.styles, limitCalls(generate, calls), checked.request.existing);
+      outcomes = await generateLayouts(checked.request.description, checked.request.styles, generate, checked.request.existing);
     } catch (error) {
       if (error instanceof RoomTooFullError) {
         return fail("room_too_full", error.message, 422);
@@ -154,6 +135,7 @@ export function createLayoutHandler({
       else if (!outcome.described) console.warn(`[layout] ${outcome.style}: the answer had no description that could be used, so the layout has the idea of its style.`);
     }
 
+    const doors = checked.request.description.room.openings?.some((opening) => opening.kind === "door") ?? false;
     const results = outcomes.map((outcome): StyleResult => {
       const name = STYLE_NAMES[outcome.style];
       if (outcome.ok) return { style: outcome.style, ok: true, name, description: outcome.description, poses: outcome.poses, adjusted: outcome.adjusted };
@@ -161,24 +143,23 @@ export function createLayoutHandler({
       // A style that cannot be made because of the key is told like one whose service is down; the key is the whole request's problem, handled below.
       const shown: StyleFailureCode = code === "server_misconfigured" ? "ai_unavailable" : code;
       const similar = outcome.failure.code === "too_similar" ? outcome.failure : undefined;
-      return { style: outcome.style, ok: false, name, code: shown, message: styleFailureMessage(outcome.style, shown, calls, similar) } satisfies StyleFailure;
+      return { style: outcome.style, ok: false, name, code: shown, message: styleFailureMessage(outcome.style, shown, similar, doors) } satisfies StyleFailure;
     });
-    if (results.some((result) => result.ok)) return respond({ results, calls: { ...calls } }, 200);
+    if (results.some((result) => result.ok)) return respond({ results }, 200);
 
     // No layout at all: an error for the whole request, as for a single layout. What is told is the cause that matters most.
     const codes = outcomes.map((outcome) => (outcome.ok ? null : failureCode(outcome)));
     if (codes.includes("server_misconfigured")) return fail("server_misconfigured", "The server is not set up for AI requests yet.", 500);
-    if (codes.every((code) => code === "limit_reached")) return fail("limit_reached", limitMessage(calls.limit), 429);
     if (codes.includes("ai_unavailable")) return fail("ai_unavailable", "The AI service is not available right now. Please try again in a moment.", 503);
     if (codes.includes("timed_out")) return fail("timed_out", "The AI took too long to make the layouts. Please try again.", 504);
-    const first = results.find((result) => !result.ok && result.code !== "limit_reached") as StyleFailure;
+    const first = results.find((result) => !result.ok) as StyleFailure;
     if (first.code === "too_similar") return fail("too_similar", first.message, 502);
     if (first.code === "layout_has_overlaps") {
       // One style asked for is told by name, as in its card; several are told together.
       const message =
         results.length === 1
           ? first.message
-          : `The layouts that the AI made still had furniture overlapping, or sticking out of the room, after ${FIX_ATTEMPTS} attempts to fix each of them, so none is shown. Please try again, or check the size of the room and of the furniture.`;
+          : `The layouts that the AI made still had ${stillWrong(doors)}, after ${FIX_ATTEMPTS} attempts to fix each of them, so none is shown. Please try again, or check the size of the room and of the furniture.`;
       return fail("layout_has_overlaps", message, 502);
     }
     return fail("invalid_answer", "The AI could not make a usable layout this time. Please try again.", 502);

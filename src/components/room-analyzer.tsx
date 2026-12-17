@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { requestDetection, type DetectFailure } from "../client/detect-client";
-import type { Calls, DetectResponse } from "../shared/api";
+import type { DetectResponse } from "../shared/api";
 import { FurnitureList } from "./furniture-list";
 import { PhotoUploader } from "./photo-uploader";
 
@@ -25,7 +25,6 @@ type Props = {
 export function RoomAnalyzer({ onResultChange }: Props) {
   const [files, setFiles] = useState<File[]>([]);
   const [state, setState] = useState<State>({ status: "idle" });
-  const [calls, setCalls] = useState<Calls | null>(null);
 
   const loading = state.status === "loading";
 
@@ -34,11 +33,9 @@ export function RoomAnalyzer({ onResultChange }: Props) {
     onResultChange?.(null);
     const outcome = await requestDetection(files);
     if (outcome.ok) {
-      setCalls(outcome.data.calls);
       setState({ status: "done", data: outcome.data, photoKey: keyOf(files) });
       onResultChange?.(outcome.data);
     } else {
-      if (outcome.failure.calls) setCalls(outcome.failure.calls);
       setState({ status: "failed", failure: outcome.failure });
     }
   }
@@ -111,12 +108,6 @@ export function RoomAnalyzer({ onResultChange }: Props) {
             )}
             <FurnitureList items={state.data.items} unsupported={state.data.unsupported} />
           </>
-        )}
-
-        {calls && (
-          <p className="text-xs text-zinc-500 dark:text-zinc-400">
-            AI calls used this session: {calls.used} of {calls.limit}
-          </p>
         )}
       </section>
     </div>

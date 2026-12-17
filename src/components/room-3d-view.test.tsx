@@ -8,6 +8,7 @@ import { typicalItem, type FurnitureItem } from "../shared/furniture";
 import type { Pose } from "../shared/layout";
 import type { RoomSize } from "../shared/room";
 import type { RoomDescription } from "../shared/room-description";
+import type { Room } from "../shared/room-shape";
 import { arrangeInRows, createRoomViewer, type CameraMove, type FurnitureReport, type RoomViewer } from "../viewer";
 import { Room3DView } from "./room-3d-view";
 
@@ -22,7 +23,7 @@ const create = vi.mocked(createRoomViewer);
 const room: RoomSize = { width_m: 6, length_m: 4.5, height_m: 2.5 };
 const sofa = typicalItem("sofa");
 const table = typicalItem("coffee_table");
-const describing = (furniture: FurnitureItem[] = [sofa, table], size: RoomSize = room): RoomDescription => ({ room: size, furniture });
+const describing = (furniture: FurnitureItem[] = [sofa, table], size: Room = room): RoomDescription => ({ room: size, furniture });
 const description = describing();
 
 type FakeViewer = {
@@ -771,5 +772,36 @@ describe("Room3DView: a room that is not a rectangle (US-30)", () => {
       { item: sofa, placement: places[0] },
       { item: table, placement: places[1] },
     ]);
+  });
+});
+
+describe("Room3DView: the doors and windows (US-31)", () => {
+  const withOpenings: Room = {
+    ...room,
+    openings: [
+      { kind: "door", wall: "c", offset_m: 1, width_m: 0.9 },
+      { kind: "window", wall: "a", offset_m: 2, width_m: 1.2 },
+    ],
+  };
+
+  it("says them in the label of the view, and gives them to the viewer with the room", async () => {
+    await show(<Room3DView description={describing([sofa, table], withOpenings)} />);
+
+    const group = screen.getByRole("group", { name: "3D view of the room: 6 m wide, 4.5 m long, 2.5 m high, 1 door and 1 window, with 2 pieces of furniture" });
+    expect(create).toHaveBeenCalledWith(group, withOpenings);
+  });
+
+  it("says what the colours of the doors and windows are, only when there are some", async () => {
+    await show(<Room3DView description={describing([sofa, table], withOpenings)} />);
+    expect(screen.getByText("6 × 4.5 m, 2.5 m high. The lines on the floor are 1 m apart. Doors are brown and windows light blue.")).toBeTruthy();
+  });
+
+  it("lines the furniture up clear of the floor in front of a door in the back wall", async () => {
+    // The door is from x = -2 to -1.1 in the back wall, so the sofa of 2 m starts at -1.1 + 0.1 and its middle is at 0.
+    const doorAtTheBack: Room = { ...room, openings: [{ kind: "door", wall: "a", offset_m: 1, width_m: 0.9 }] };
+    await show(<Room3DView description={describing([sofa], doorAtTheBack)} />);
+
+    const shown = vi.mocked(create.mock.results[0].value.showFurniture).mock.calls[0][0];
+    expect(shown[0].placement.x_m).toBeCloseTo(0, 6);
   });
 });

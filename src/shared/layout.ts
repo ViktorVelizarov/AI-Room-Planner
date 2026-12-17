@@ -110,18 +110,24 @@ export function crowdedWarning(description: Pick<RoomDescription, "room" | "furn
 }
 
 /**
- * What a layout is made for: the floor of the room (its size, and its shape if it is not a rectangle), and the
- * type and footprint of each piece in the order of the list. Two descriptions with the same key can share a
- * layout, whatever the colours, materials and heights are, which a layout does not depend on, so a layout that
- * was paid for is kept when only those change.
+ * What a layout is made for: the floor of the room (its size, and its shape if it is not a rectangle), its doors
+ * and windows (US-31), and the type and footprint of each piece in the order of the list. Two descriptions with
+ * the same key can share a layout, whatever the colours, materials and heights are, which a layout does not
+ * depend on, so a layout that was paid for is kept when only those change. A window does not change where a
+ * piece may stand, but it is part of the key all the same: the AI is told about it, so a layout made without
+ * it was not made for the room.
  */
 export const layoutKey = ({ room, furniture }: Pick<RoomDescription, "room" | "furniture">): string => {
   const pieces = furniture.map(({ label, width_cm, depth_cm }) => [label, width_cm, depth_cm]);
-  if (!room.shape) return JSON.stringify([room.width_m, room.length_m, pieces]);
-  const { kind, walls_m } = room.shape;
-  // The walls in the order of their letters, so that the key does not depend on the order in which they were written.
-  const walls = Object.entries(walls_m).sort(([a], [b]) => a.localeCompare(b));
-  return JSON.stringify([room.width_m, room.length_m, kind, walls, pieces]);
+  const openings = (room.openings ?? []).map(({ kind, wall, offset_m, width_m }) => [kind, wall, offset_m, width_m]);
+  let key: unknown[] = [room.width_m, room.length_m, pieces];
+  if (room.shape) {
+    const { kind, walls_m } = room.shape;
+    // The walls in the order of their letters, so that the key does not depend on the order in which they were written.
+    const walls = Object.entries(walls_m).sort(([a], [b]) => a.localeCompare(b));
+    key = [room.width_m, room.length_m, kind, walls, pieces];
+  }
+  return JSON.stringify(openings.length > 0 ? [...key, openings] : key);
 };
 
 /** What goes into a layout request: a room description, with not too many pieces. Never throws. */

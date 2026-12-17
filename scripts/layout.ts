@@ -5,18 +5,21 @@
 //   npm run layout -- room.json      your own room, as a room description: the "Room description (JSON)" of the 3D step
 //   npm run layout -- --shape l      the sample living room as an L (or t, u or angled), with the walls that the room size step
 //                                    starts that shape with (US-30): the same paid calls as the rectangle
+//   npm run layout -- --doors        the sample living room with a door in its front wall and a window in its back wall, where
+//                                    Add a door and Add a window put them (US-31); goes with --shape too: the same paid calls
 //   npm run layout -- --prompt       print the instructions that are sent to the AI for each style, and stop: no call, no cost
 //   npm run layout -- --demo         no call: make believe that the AI made the "flawed" layout of the overlap
 //                                    research, in one style, to see how the app fixes mistakes
 //
-// Needs GEMINI_API_KEY in .env.local for a real call. Exits with code 1 if no layout could be made.
+// Needs ANTHROPIC_API_KEY in .env.local for a real call (or GEMINI_API_KEY with LAYOUT_PROVIDER=gemini). Exits with code 1 if no layout could be made.
 import { readFile } from "node:fs/promises";
 import { loadEnvConfig } from "@next/env";
 import {
   AiTimeoutError,
   MissingApiKeyError,
   RoomTooFullError,
-  generateLayoutWithGemini,
+  describeLayoutModel,
+  generateLayoutWithAi,
   generateLayouts,
   type GenerateLayoutFn,
   type StyleOutcome,
@@ -24,8 +27,9 @@ import {
 import { buildLayoutPrompt } from "../src/ai/layout-prompt";
 import { typicalItem, type FurnitureLabel } from "../src/shared/furniture";
 import { describeFacing, describePiece, floorCoverage } from "../src/shared/layout";
-import { FIX_ATTEMPTS, describeProblems, findProblems } from "../src/shared/layout-fix";
+import { FIX_ATTEMPTS, describeProblems, findProblems, isValid } from "../src/shared/layout-fix";
 import { LAYOUT_STYLES, STYLE_NAMES, isLayoutStyle, piecesInOwnPlaces, piecesNeededInOwnPlaces, type LayoutStyle } from "../src/shared/layout-styles";
+import { describeOpenings, newOpening } from "../src/shared/openings";
 import { parseRoomDescription, type RoomDescription } from "../src/shared/room-description";
 import { defaultShape, describeRoomSize, type ShapedKind } from "../src/shared/room-shape";
 
@@ -33,7 +37,7 @@ loadEnvConfig(process.cwd());
 
 const SAMPLES = "docs/overlap-research/samples.json";
 const USAGE =
-  "Usage: npm run layout -- [room.json | --shape l|t|u|angled] [--style spacious|cosy|work] [--prompt | --demo]   (--demo and --shape use the sample room, so they take no file)";
+  "Usage: npm run layout -- [room.json | --shape l|t|u|angled] [--doors] [--style spacious|cosy|work] [--prompt | --demo]   (--demo, --shape and --doors use the sample room, so they take no file)";
 
 /** The shapes that `--shape` can give the sample room. */
 const SHAPES: Record<string, ShapedKind> = { l: "l_shape", t: "t_shape", u: "u_shape", angled: "angled_corner" };
@@ -73,7 +77,7 @@ function readArguments(args: string[]): { file?: string; style?: LayoutStyle; sh
     } else if (arg === "--shape") {
       shape = SHAPES[args[++i]];
       if (!shape) return undefined;
-    } else if (arg === "--prompt" || arg === "--demo") {
+    } else if (arg === "--prompt" || arg === "--demo" || arg === "--doors") {
       flags.add(arg);
     } else if (arg.startsWith("--") || file) {
       return undefined;
@@ -81,7 +85,7 @@ function readArguments(args: string[]): { file?: string; style?: LayoutStyle; sh
       file = arg;
     }
   }
-  return (flags.has("--demo") || shape) && file ? undefined : { file, style, shape, flags };
+  return (flags.has("--demo") || flags.has("--doors") || shape) && file ? undefined : { file, style, shape, flags };
 }
 
 function printLayout(description: RoomDescription, outcome: Extract<StyleOutcome, { ok: true }>, others: readonly (readonly { x_m: number; z_m: number; rotation_deg: number }[])[]) {
@@ -93,7 +97,9 @@ function printLayout(description: RoomDescription, outcome: Extract<StyleOutcome
     console.log(`  ${names[index].padEnd(width)}  x ${metres(pose.x_m).padStart(6)}  z ${metres(pose.z_m).padStart(6)}  faces ${describeFacing(pose.rotation_deg)}${moved}`);
   });
   const problems = findProblems(description.furniture, outcome.poses, description.room);
-  console.log(`  Checked: ${problems.overlaps.length + problems.outside.length === 0 ? "no piece overlaps another or goes through a wall." : describeProblems(description.furniture, problems).join(" ")}`);
+  const doors = description.room.openings?.some((opening) => opening.kind === "door");
+  const fine = doors ? "no piece overlaps another, goes through a wall or stands in front of a door." : "no piece overlaps another or goes through a wall.";
+  console.log(`  Checked: ${isValid(problems) ? fine : describeProblems(description.furniture, problems).join(" ")}`);
   if (others.length > 0) {
     const own = piecesInOwnPlaces(outcome.poses, others).length;
     const needed = piecesNeededInOwnPlaces(outcome.poses.length);
@@ -128,6 +134,15 @@ async function main() {
       if (!shaped.ok) throw new Error(`The sample room does not take that shape: ${shaped.problems.join(" ")}`);
       description = shaped.description;
     }
+    if (flags.has("--doors")) {
+      // Where the buttons of the room size step put them: a door first, then a window clear of it.
+      const { room } = description;
+      const door = newOpening(room, "door");
+      const window = newOpening({ ...room, openings: [door] }, "window");
+      const opened = parseRoomDescription({ ...description, room: { ...room, openings: [door, window] } });
+      if (!opened.ok) throw new Error(`The sample room does not take a door and a window: ${opened.problems.join(" ")}`);
+      description = opened.description;
+    }
     if (flags.has("--demo")) {
       const labels = description.furniture.map((item) => item.label);
       fake = async () => ({
@@ -153,12 +168,13 @@ async function main() {
   }
 
   console.log(
-    `Room: ${describeRoomSize(description.room)}. ${description.furniture.length} pieces covering ${Math.round(floorCoverage(description) * 100)}% of the floor.\n`,
+    `Room: ${describeRoomSize(description.room)}${description.room.openings?.length ? `, with ${describeOpenings(description.room)}` : ""}. ${description.furniture.length} pieces covering ${Math.round(floorCoverage(description) * 100)}% of the floor.\n`,
   );
 
   let calls = 0;
   const usage = { inputTokens: 0, outputTokens: 0 };
-  const ask = fake ?? generateLayoutWithGemini;
+  const ask = fake ?? generateLayoutWithAi;
+  if (!fake) console.log(`Model: ${describeLayoutModel()}.\n`);
   const counted: GenerateLayoutFn = async (request) => {
     calls += 1;
     const answer = await ask(request);
@@ -184,7 +200,7 @@ async function main() {
       else if (failure.code === "layout_has_overlaps") console.error(`${name}: the layout could not be made fine in ${FIX_ATTEMPTS} attempts to fix it, so it is not shown:\n- ${failure.problems.join("\n- ")}\n`);
       else if (failure.code === "too_similar") console.error(`${name}: too much like the other layouts: ${failure.own} of ${failure.pieces} pieces in places of their own, ${failure.needed} needed.\n`);
       else if (failure.error instanceof MissingApiKeyError) console.error(`${failure.error.message}\n`);
-      else if (failure.error instanceof AiTimeoutError) console.error(`${name}: the AI did not answer within ${failure.error.timeoutMs / 1000} s. A longer deadline can be set with GEMINI_LAYOUT_TIMEOUT_S (10 to 150).\n`);
+      else if (failure.error instanceof AiTimeoutError) console.error(`${name}: the AI did not answer within ${failure.error.timeoutMs / 1000} s. A longer deadline can be set with LAYOUT_TIMEOUT_S (10 to 150).\n`);
       else console.error(`${name}: the call to the AI failed:`, failure.error instanceof Error ? failure.error.message : failure.error, "\n");
     }
     if (made.length === 0) process.exit(1);

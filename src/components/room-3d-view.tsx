@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { FURNITURE_NAMES } from "../shared/furniture";
 import type { Pose } from "../shared/layout";
+import { countOpenings } from "../shared/openings";
 import { formatMetres } from "../shared/room";
 import { describeRoomSize, floorArea, SHAPE_NAMES } from "../shared/room-shape";
 import type { RoomDescription } from "../shared/room-description";
@@ -75,7 +76,7 @@ export function Room3DView({
   const [shown, setShown] = useState<{ furniture: RoomDescription["furniture"]; unmatched: UnmatchedPiece[] } | null>(null);
   const hintId = useId();
   const { room, furniture } = description;
-  const { width_m, length_m, height_m, shape } = room;
+  const { width_m, length_m, height_m, shape, openings } = room;
   // A layout is for the list it was made for, and the page drops it when the types or sizes in that list change.
   // One with another number of poses than pieces would leave a piece without a place, so it is not used.
   const poses = layout && layout.length === furniture.length ? layout : null;
@@ -86,7 +87,7 @@ export function Room3DView({
     (element: HTMLDivElement | null) => {
       if (!element) return;
       try {
-        const created = createRoomViewer(element, { width_m, length_m, height_m, shape });
+        const created = createRoomViewer(element, { width_m, length_m, height_m, shape, openings });
         viewer.current = created;
         return () => {
           created.dispose();
@@ -97,8 +98,8 @@ export function Room3DView({
         setFailed(true);
       }
     },
-    // The shape is part of the description, which is made once, so it is the same object as long as the room is.
-    [width_m, length_m, height_m, shape],
+    // The shape and the doors and windows are part of the description, which is made once, so they are the same objects as long as the room is.
+    [width_m, length_m, height_m, shape, openings],
   );
 
   // The furniture goes into the viewer that the line above made, which is why this runs after it,
@@ -108,7 +109,7 @@ export function Room3DView({
     const current = viewer.current;
     if (!current) return;
     let cancelled = false;
-    const places = poses ?? arrangeInRows({ width_m, length_m, height_m, shape }, furniture);
+    const places = poses ?? arrangeInRows({ width_m, length_m, height_m, shape, openings }, furniture);
     current.showFurniture(furniture.map((item, index) => ({ item, placement: places[index] }))).then((report) => {
       // A report of null means that other furniture was asked for since, or the viewer has gone.
       if (!cancelled && report) setShown({ furniture, unmatched: report.unmatched });
@@ -116,7 +117,7 @@ export function Room3DView({
     return () => {
       cancelled = true;
     };
-  }, [width_m, length_m, height_m, shape, furniture, poses]);
+  }, [width_m, length_m, height_m, shape, openings, furniture, poses]);
 
   function handleKeyDown(event: KeyboardEvent<HTMLDivElement>) {
     const move = moveForKey(event);
@@ -145,6 +146,8 @@ export function Room3DView({
   const size = shape
     ? `${SHAPE_NAMES[shape.kind]}, ${width} m wide and ${length} m long overall, ${formatMetres(floorArea(room))} square metres of floor, ${height} m high`
     : `${width} m wide, ${length} m long, ${height} m high`;
+  // Its doors and windows, if it has any (US-31): "1 door and 2 windows".
+  const doorsAndWindows = countOpenings(room);
   // What was shown for this list of furniture, or nothing while it is still loading.
   const result = shown?.furniture === furniture ? shown : null;
 
@@ -154,7 +157,7 @@ export function Room3DView({
       <div
         ref={mount}
         role="group"
-        aria-label={`3D view of the room: ${size}, with ${pieces(furniture.length)} of furniture${poses ? ` in the ${layoutName ?? "suggested"} layout` : ""}`}
+        aria-label={`3D view of the room: ${size}${doorsAndWindows ? `, ${doorsAndWindows}` : ""}, with ${pieces(furniture.length)} of furniture${poses ? ` in the ${layoutName ?? "suggested"} layout` : ""}`}
         aria-describedby={hintId}
         tabIndex={0}
         onKeyDown={handleKeyDown}
@@ -177,7 +180,7 @@ export function Room3DView({
 
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
         <p className="text-xs text-zinc-500 dark:text-zinc-400">
-          {describeRoomSize(room)}. The lines on the floor are 1 m apart.
+          {describeRoomSize(room)}. The lines on the floor are 1 m apart.{doorsAndWindows && " Doors are brown and windows light blue."}
         </p>
         <button type="button" onClick={() => viewer.current?.resetView()} className={BUTTON}>
           Reset view

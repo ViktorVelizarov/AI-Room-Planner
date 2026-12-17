@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { defaultShape, isOnFloor, roomWalls, type Floor, type ShapedKind } from "../shared/room-shape";
-import { fitRoom, labelBox, placeLabels } from "./room-outline";
+import { fitRoom, labelBox, openingMark, placeLabels } from "./room-outline";
 
 // The labels of the walls in the outline of a room that is not a rectangle (US-30).
 
@@ -94,5 +94,11 @@ describe("placeLabels", () => {
     const [b, d] = [labels[1], labels[3]];
     expect(b.y).toBeCloseTo(box.y + 1 * (box.width / 4), 6); // the middle of wall B, which runs 2 m from the back wall
     expect(d.y).toBeLessThan(b.y - 12); // up wall D, clear of B's label
+  });
+});
+
+describe("openingMark: the mark of a door or a window in the outline (US-31)", () => {
+  it("is the first letter of its kind and its number", () => {
+    expect(["Door 1", "Window 1", "Window 12", "Door 3"].map(openingMark)).toEqual(["D1", "W1", "W12", "D3"]);
   });
 });

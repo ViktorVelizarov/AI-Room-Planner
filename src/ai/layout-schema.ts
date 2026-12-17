@@ -2,6 +2,7 @@ import { z } from "zod";
 import { FURNITURE_LABELS, type FurnitureItem } from "../shared/furniture";
 import { MAX_LAYOUT_PIECES, normaliseRotation, type Pose } from "../shared/layout";
 import { ROOM_LIMITS } from "../shared/room";
+import { withoutLimits } from "./schema";
 
 /** The farthest from the middle of the floor that anything can be: half of the longest room there can be. */
 const REACH_M = Math.max(ROOM_LIMITS.width.max, ROOM_LIMITS.length.max) / 2;
@@ -59,6 +60,15 @@ export function layoutJsonSchema({ withDescription = false }: { withDescription?
   const schema = z.toJSONSchema(withDescription ? describedAnswerSchema : layoutAnswerSchema);
   delete schema.$schema; // not in the list of keywords Gemini accepts
   return schema;
+}
+
+/**
+ * The same, for the `output_config.format` of a request to Claude, which does not accept limits on numbers in a
+ * schema: the limits of the number of a piece and of its place are left out, and checked on the answer instead
+ * (`parseLayoutAnswer`), as they are for any answer.
+ */
+export function claudeLayoutJsonSchema(options: { withDescription?: boolean } = {}) {
+  return withoutLimits(layoutJsonSchema(options));
 }
 
 type ParseResult = { ok: true; poses: Pose[]; description?: string } | { ok: false; reason: string };

@@ -329,7 +329,8 @@ describe("the request to Gemini", () => {
     await expect(generateLayoutWithGemini({ description })).rejects.toBeInstanceOf(MissingApiKeyError);
   });
 
-  it("is what generateLayout asks when it is not given another way to ask, which with no API key is an error and no call", async () => {
+  it("is what generateLayout asks, with LAYOUT_PROVIDER=gemini, when it is not given another way to ask, which with no API key is an error and no call", async () => {
+    vi.stubEnv("LAYOUT_PROVIDER", "gemini");
     vi.stubEnv("GEMINI_API_KEY", "");
 
     await expect(generateLayout(description)).rejects.toBeInstanceOf(MissingApiKeyError);

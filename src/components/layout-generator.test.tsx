@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -62,7 +62,7 @@ const failedOf = (style: LayoutStyle, code: StyleFailureCode = "invalid_answer",
 });
 const three = () => LAYOUT_STYLES.map((style) => madeOf(style));
 
-const success = (results: StyleResult[] = three(), calls = { used: 3, limit: 10 }): LayoutOutcome => ({ ok: true, data: { results, calls } });
+const success = (results: StyleResult[] = three()): LayoutOutcome => ({ ok: true, data: { results } });
 const failure = (overrides: Partial<LayoutFailure> = {}): LayoutOutcome => ({
   ok: false,
   failure: {
@@ -132,7 +132,6 @@ describe("LayoutGenerator", () => {
       expect(button().disabled).toBe(false);
       expect(screen.queryByRole("list")).toBeNull();
       expect(screen.queryByRole("table")).toBeNull();
-      expect(screen.queryByText(/AI calls used this session/)).toBeNull();
       expect(request).not.toHaveBeenCalled();
     });
 
@@ -291,15 +290,6 @@ describe("LayoutGenerator", () => {
       expect(request).toHaveBeenCalledTimes(1);
     });
 
-    it("says how many of the AI calls of the session have been used, from what the server said", async () => {
-      request.mockResolvedValue(success(three(), { used: 5, limit: 10 }));
-      const { user, button } = setup();
-
-      await user.click(button());
-
-      expect((await screen.findByText(/AI calls used this session/)).textContent).toBe("AI calls used this session: 5 of 10");
-    });
-
     it("keeps the layouts that are there while new ones are asked for, and replaces them with the new three", async () => {
       const pending = deferred<LayoutOutcome>();
       request.mockReturnValue(pending.promise);
@@ -308,11 +298,10 @@ describe("LayoutGenerator", () => {
       await user.click(button());
       expect(names()).toEqual(["Spacious", "Cosy", "Work-focused"]);
 
-      pending.resolve(success([madeOf("spacious", { description: "A new idea." }), madeOf("cosy"), madeOf("work")], { used: 6, limit: 10 }));
+      pending.resolve(success([madeOf("spacious", { description: "A new idea." }), madeOf("cosy"), madeOf("work")]));
 
       expect(await screen.findByText("A new idea.")).toBeTruthy();
       expect(reported).toEqual([expect.objectContaining({ replaceAll: true })]);
-      expect(screen.getByText("AI calls used this session: 6 of 10")).toBeTruthy();
     });
   });
 
@@ -399,7 +388,7 @@ describe("LayoutGenerator", () => {
 
   describe("a style that fails while the others work (AC4)", () => {
     const twoAndAFailure = (code: StyleFailureCode = "invalid_answer", message?: string) =>
-      success([madeOf("spacious"), failedOf("cosy", code, message), madeOf("work")], { used: 4, limit: 10 });
+      success([madeOf("spacious"), failedOf("cosy", code, message), madeOf("work")]);
 
     it("shows a message for that style, in its own place in the order, and the other two layouts", async () => {
       request.mockResolvedValue(twoAndAFailure());
@@ -427,7 +416,7 @@ describe("LayoutGenerator", () => {
     });
 
     it("asks for that style alone, and tells the server the layouts that worked, so that the new one differs from them", async () => {
-      request.mockResolvedValueOnce(twoAndAFailure()).mockResolvedValueOnce(success([madeOf("cosy")], { used: 5, limit: 10 }));
+      request.mockResolvedValueOnce(twoAndAFailure()).mockResolvedValueOnce(success([madeOf("cosy")]));
       const { user, button } = setup();
       await user.click(button());
 
@@ -444,7 +433,7 @@ describe("LayoutGenerator", () => {
     });
 
     it("puts the new layout in the place of the message, keeps the other two as they were, and tells its parent that it is one style and not a new set", async () => {
-      request.mockResolvedValueOnce(twoAndAFailure()).mockResolvedValueOnce(success([madeOf("cosy", { description: "Snug now." })], { used: 5, limit: 10 }));
+      request.mockResolvedValueOnce(twoAndAFailure()).mockResolvedValueOnce(success([madeOf("cosy", { description: "Snug now." })]));
       const { user, button } = setup();
       await user.click(button());
 
@@ -454,7 +443,6 @@ describe("LayoutGenerator", () => {
       expect(error()).toEqual([]);
       expect(names()).toEqual(["Spacious", "Cosy", "Work-focused"]);
       expect(reported.at(-1)).toEqual({ made: [madeOf("cosy", { description: "Snug now." })], replaceAll: false });
-      expect(screen.getByText("AI calls used this session: 5 of 10")).toBeTruthy();
     });
 
     it("shows the style as being made again, on its own button, and locks the other buttons that ask the AI, while it is", async () => {
@@ -522,16 +510,6 @@ describe("LayoutGenerator", () => {
 
       expect(await card("cosy").findByText(message)).toBeTruthy();
       expect(card("cosy").getByRole("button", { name: "Try again" })).toBeTruthy();
-    });
-
-    it("does not offer to try again for a session that is used up, since it would not help", async () => {
-      request.mockResolvedValue(twoAndAFailure("limit_reached", "You have used all 10 AI calls for this session."));
-      const { user, button } = setup();
-
-      await user.click(button());
-
-      expect(await card("cosy").findByText("You have used all 10 AI calls for this session.")).toBeTruthy();
-      expect(card("cosy").queryByRole("button")).toBeNull();
     });
 
     it("can have more than one style that fails, each with its own message and button", async () => {
@@ -603,17 +581,25 @@ describe("LayoutGenerator", () => {
       expect(request).toHaveBeenLastCalledWith(description, { styles: undefined, existing: [] });
     });
 
-    it("does not offer to try again when it would not help, such as for a session that is used up", async () => {
-      request.mockResolvedValue(
-        failure({ code: "limit_reached", message: "You have used all 10 AI calls for this session.", retryable: false, calls: { used: 10, limit: 10 } }),
-      );
+    it("does not offer to try again when it would not help, such as for a room that is too full", async () => {
+      const message = "Your furniture would cover 90% of the floor, which leaves no room for a layout without overlaps.";
+      request.mockResolvedValue(failure({ code: "room_too_full", message, retryable: false }));
       const { user, button } = setup();
 
       await user.click(button());
 
-      expect(await screen.findByText("You have used all 10 AI calls for this session.")).toBeTruthy();
+      expect(await screen.findByText(message)).toBeTruthy();
       expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
-      expect(screen.getByText("AI calls used this session: 10 of 10")).toBeTruthy();
+    });
+
+    it("never shows a count of AI calls, since there is no limit on them", async () => {
+      request.mockResolvedValue(success());
+      const { user, button } = setup();
+
+      await user.click(button());
+
+      await screen.findByRole("list");
+      expect(screen.queryByText(/AI calls used/)).toBeNull();
     });
 
     it("keeps the layouts that were there, and what the 3D room shows, when new ones fail", async () => {
@@ -631,16 +617,15 @@ describe("LayoutGenerator", () => {
       expect(shownByUser).toEqual([]);
     });
 
-    it("replaces the layouts when new ones are made, and shows the count of the new answer", async () => {
-      request.mockResolvedValueOnce(success(three(), { used: 3, limit: 10 })).mockResolvedValueOnce(success([madeOf("spacious", { poses: POSES.work }), madeOf("cosy"), madeOf("work")], { used: 6, limit: 10 }));
+    it("replaces the layouts when new ones are made", async () => {
+      request.mockResolvedValueOnce(success()).mockResolvedValueOnce(success([madeOf("spacious", { poses: POSES.work }), madeOf("cosy"), madeOf("work")]));
       const { user, button } = setup();
       await user.click(button());
       await screen.findByRole("list");
 
       await user.click(button());
 
-      expect(await screen.findByText("AI calls used this session: 6 of 10")).toBeTruthy();
-      expect(rowsOf("spacious")[0]).toBe("Sofa (item 1)x 1.50, z 1.00the left wall");
+      await waitFor(() => expect(rowsOf("spacious")[0]).toBe("Sofa (item 1)x 1.50, z 1.00the left wall"));
     });
 
     it("shows the error and not the loading indicator once the call is over", async () => {
@@ -716,13 +701,12 @@ describe("LayoutGenerator", () => {
   });
 
   describe("the layouts that its parent gives it", () => {
-    it("shows them as soon as they are there, and the count of calls only once it has made some itself", () => {
+    it("shows them as soon as they are there", () => {
       setup(description, alreadyMade(madeOf("spacious", { adjusted: [2] }), madeOf("cosy"), failedOf("work")), "spacious");
 
       expect(names()).toEqual(["Spacious", "Cosy", "Work-focused"]);
       expect(card("spacious").getByText(/1 piece was adjusted a little by the app/)).toBeTruthy();
       expect(screen.getByText(/The 3D room above shows the layout that you chose/)).toBeTruthy();
-      expect(screen.queryByText(/AI calls used this session/)).toBeNull();
       expect(request).not.toHaveBeenCalled();
     });
 

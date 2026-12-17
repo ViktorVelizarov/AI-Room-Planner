@@ -1,7 +1,7 @@
 import { whyNoLayoutIsPossible, type Pose } from "../shared/layout";
 import { FIX_ATTEMPTS, describeProblems, findProblems, fixLayout } from "../shared/layout-fix";
 import type { RoomDescription } from "../shared/room-description";
-import { generateLayoutWithGemini } from "./gemini";
+import { generateLayoutWithAi } from "./layout-model";
 import { parseLayoutAnswer } from "./layout-schema";
 import type { GenerateLayoutFn, LayoutOptions, LayoutResult } from "./types";
 
@@ -77,7 +77,7 @@ export function finishLayout(description: RoomDescription, poses: Pose[]): { pos
  */
 export async function generateLayout(
   description: RoomDescription,
-  generate: GenerateLayoutFn = generateLayoutWithGemini,
+  generate: GenerateLayoutFn = generateLayoutWithAi,
   options: LayoutOptions = {},
 ): Promise<LayoutResult> {
   const tooFull = whyNoLayoutIsPossible(description);

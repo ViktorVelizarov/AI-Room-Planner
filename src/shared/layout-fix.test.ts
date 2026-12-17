@@ -49,7 +49,7 @@ describe("findProblems: the check of the footprints", () => {
   it("finds nothing wrong with pieces that are apart and inside the room", () => {
     const problems = findProblems([sofa, table], [at(0, 1.4, 180), at(0, 0.3)], room);
 
-    expect(problems).toEqual({ overlaps: [], outside: [] });
+    expect(problems).toEqual({ overlaps: [], outside: [], doorways: [] });
     expect(isValid(problems)).toBe(true);
   });
 

@@ -8,14 +8,6 @@ import {
 } from "../ai";
 import type { ApiErrorCode, ApiFailure, DetectResponse } from "../shared/api";
 import { MAX_TOTAL_PHOTO_BYTES, checkPhotoSet } from "../shared/photo";
-import {
-  CallLimitError,
-  callsCookie,
-  getCallLimit,
-  limitCalls,
-  limitMessage,
-  readCalls,
-} from "./call-limit";
 
 // Room for the multipart envelope around photos that add up to exactly the size limit.
 const FORM_OVERHEAD_BYTES = 1024 * 1024;
@@ -23,38 +15,20 @@ const FORM_OVERHEAD_BYTES = 1024 * 1024;
 type Options = {
   /** The model call. Replaced in tests so they need no network. */
   generate?: GenerateFn;
-  getLimit?: () => number;
 };
 
 /**
- * Builds the POST handler for /api/detect: the photos of one room in, the detected furniture out. Every
- * model call is counted against the session's limit, and a request that is over the limit
- * is answered before anything is sent to the AI provider. Error messages are written for
+ * Builds the POST handler for /api/detect: the photos of one room in, the detected furniture out. Error messages are written for
  * the user; details (provider errors, keys) stay in the server log.
  */
 export function createDetectHandler({
   generate = generateWithClaude,
-  getLimit = getCallLimit,
 }: Options = {}) {
   return async function POST(request: Request): Promise<Response> {
-    const calls = readCalls(request, getLimit());
-    const callsAtStart = calls.used;
-
-    const respond = (body: DetectResponse | ApiFailure, status: number) => {
-      const headers = new Headers({ "Cache-Control": "no-store" });
-      // Only when calls were made: otherwise the browser already has the right value.
-      if (calls.used !== callsAtStart) {
-        headers.append("Set-Cookie", callsCookie(calls));
-      }
-      return Response.json(body, { status, headers });
-    };
+    const respond = (body: DetectResponse | ApiFailure, status: number) =>
+      Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
     const fail = (code: ApiErrorCode, message: string, status: number) =>
-      respond({ error: { code, message }, calls: { ...calls } }, status);
-
-    // Cheapest check first: no need to read an upload for a session that is used up.
-    if (calls.used >= calls.limit) {
-      return fail("limit_reached", limitMessage(calls.limit), 429);
-    }
+      respond({ error: { code, message } }, status);
 
     const declaredBytes = Number(request.headers.get("content-length"));
     if (declaredBytes > MAX_TOTAL_PHOTO_BYTES + FORM_OVERHEAD_BYTES) {
@@ -85,15 +59,9 @@ export function createDetectHandler({
     );
 
     try {
-      const result = await detectFurniture(images, limitCalls(generate, calls));
-      return respond(
-        { items: result.items, unsupported: result.unsupported, calls: { ...calls } },
-        200,
-      );
+      const result = await detectFurniture(images, generate);
+      return respond({ items: result.items, unsupported: result.unsupported }, 200);
     } catch (error) {
-      if (error instanceof CallLimitError) {
-        return fail("limit_reached", limitMessage(calls.limit), 429);
-      }
       if (error instanceof DetectionError) {
         console.error("[detect] invalid answers from the model:", error.reasons);
         return fail(

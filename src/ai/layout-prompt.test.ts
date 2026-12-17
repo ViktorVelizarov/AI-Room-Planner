@@ -362,3 +362,108 @@ describe("buildLayoutPrompt: a room that is not a rectangle (US-30)", () => {
     });
   });
 });
+
+describe("buildLayoutPrompt: a room with doors and windows (US-31)", () => {
+  const door = { kind: "door" as const, wall: "c" as const, offset_m: 0.5, width_m: 0.9 };
+  const window_ = { kind: "window" as const, wall: "a" as const, offset_m: 1.9, width_m: 1.2 };
+  const bookshelf: FurnitureItem = { ...typicalItem("bookshelf"), width_cm: 80, depth_cm: 30, height_cm: 180 };
+  const furniture = [sofa, bookshelf, rug];
+  const plain = buildLayoutPrompt({ room, furniture });
+  const prompt = buildLayoutPrompt({ room: { ...room, openings: [door, window_] }, furniture });
+  const sections = (text: string) => text.split("\n\n");
+
+  it("is the prompt it was before for a room without doors and windows, which is told it has none", () => {
+    expect(buildLayoutPrompt({ room: { ...room, openings: [] }, furniture })).toBe(plain);
+    expect(plain).toContain("Every piece stands on the floor. The room has no doors or windows that you need to plan around.");
+    expect(plain).not.toContain("DOORS AND WINDOWS");
+  });
+
+  it("says where each door and window is, after the room, by its wall and its two ends in the numbers of the answer", () => {
+    const parts = sections(prompt);
+    expect(parts[1]).toMatch(/^THE ROOM/);
+    expect(parts[1]).not.toContain("doors or windows");
+    expect(parts[2]).toBe(
+      [
+        "DOORS AND WINDOWS",
+        // The front wall runs from the right to the left, seen from above: its left end, seen from inside, is at x = 2.5.
+        "- Door 1 is in the front wall, from (x, z) = (2.00, 2.00) to (1.10, 2.00), 0.9 m wide. KEEP CLEAR the floor in front of it, where the door opens and people walk in: x from 1.10 to 2.00 and z from 1.10 to 2.00.",
+        "- Window 1 is in the back wall, from (x, z) = (-0.60, -2.00) to (0.60, -2.00), 1.2 m wide. It is from 0.9 m to 2.1 m above the floor.",
+      ].join("\n"),
+    );
+  });
+
+  it("makes the floor in front of the doors a rule that is checked", () => {
+    expect(prompt).toContain(
+      "3. Use exactly the pieces of the list, each once, with the same number and type. Do not add a piece and do not leave one out.\n4. Keep the floor in front of every door clear: no part of any piece but a rug may be in an area marked KEEP CLEAR.",
+    );
+    expect(plain).not.toContain("KEEP CLEAR");
+  });
+
+  it("says how to arrange the furniture round the doors and under the windows, after the rest", () => {
+    const arranging = sections(prompt).find((part) => part.startsWith("HOW TO ARRANGE THEM"))!;
+    const lines = arranging.split("\n");
+    expect(lines.at(-2)).toMatch(/^- Doors: keep a way at least 70 cm wide from each door into the room/);
+    expect(lines.at(-1)).toMatch(/^- Windows: a piece that is higher than the bottom of a window \(90 cm above the floor\) must not stand in front of it/);
+    expect(arranging).toContain("Do not put the TV stand in front of a window");
+    expect(arranging).toContain("give a desk a place near a window");
+    expect(arranging.startsWith(sections(plain).find((part) => part.startsWith("HOW TO ARRANGE THEM"))!)).toBe(true);
+  });
+
+  it("gives the height of every piece when there are windows, since it says whether a piece may stand under one", () => {
+    expect(prompt).toContain("Each piece has a number, a type, the size of its footprint on the floor, width x depth in cm, and its height.");
+    expect(prompt).toContain("0: sofa, 200 x 90 cm, 85 cm high\n1: bookshelf, 80 x 30 cm, 180 cm high\n2: rug, 160 x 230 cm, 1 cm high");
+  });
+
+  it("with doors only, says there are no windows, and leaves out the heights and the advice on windows", () => {
+    const doors = buildLayoutPrompt({ room: { ...room, openings: [door] }, furniture });
+    expect(doors).toContain("The room has no windows that you need to plan around.");
+    expect(doors).toContain("0: sofa, 200 x 90 cm\n");
+    expect(doors).toContain("4. Keep the floor in front of every door clear");
+    expect(doors).not.toContain("- Windows:");
+  });
+
+  it("with windows only, says there are no doors, and has no rule and no advice for doors", () => {
+    const windows = buildLayoutPrompt({ room: { ...room, openings: [window_] }, furniture });
+    expect(windows).toContain("The room has no doors that you need to plan around.");
+    expect(windows).not.toContain("KEEP CLEAR");
+    expect(windows).not.toContain("- Doors:");
+    expect(windows).toContain("- Windows:");
+    expect(windows).toContain("1: bookshelf, 80 x 30 cm, 180 cm high");
+  });
+
+  it("numbers the doors and the windows each on their own, in the order of the list", () => {
+    const many = buildLayoutPrompt({ room: { ...room, openings: [window_, door, { ...window_, wall: "b" as const, offset_m: 0.5 }, { ...door, wall: "d" as const }] }, furniture });
+    const names = sections(many)[2].split("\n").slice(1).map((line) => line.split(" is in ")[0]);
+    expect(names).toEqual(["- Window 1", "- Door 1", "- Window 2", "- Door 2"]);
+  });
+
+  it("names the walls of a shaped room by their letters, and gives the floor in front of a door in a slanted wall by its corners", () => {
+    const angled = buildLayoutPrompt({
+      room: { width_m: 4, length_m: 5, height_m: 2.5, shape: { kind: "angled_corner", walls_m: { a: 3, c: 4 } }, openings: [{ ...door, wall: "b", offset_m: 0.2 }] },
+      furniture: [sofa],
+    });
+    expect(angled).toContain("Every piece stands on the floor, which is 19.5 square metres.\n\nDOORS AND WINDOWS");
+    expect(angled).toContain(
+      "- Door 1 is in wall B, from (x, z) = (1.14, -2.36) to (1.78, -1.72), 0.9 m wide. KEEP CLEAR the floor in front of it, where the door opens and people walk in: the area with the corners (x, z) = (1.14, -2.36), (1.78, -1.72), (1.14, -1.09) and (0.51, -1.72).",
+    );
+    const lRoom = buildLayoutPrompt({ room: { ...room, shape: { kind: "l_shape", walls_m: { b: 1.5, c: 2 } }, openings: [{ ...window_, wall: "c", offset_m: 0.4 }] }, furniture: [sofa] });
+    expect(lRoom).toContain("- Window 1 is in wall C, from (x, z) = (0.90, -0.50) to (2.10, -0.50), 1.2 m wide.");
+  });
+
+  it("gives a window the height it has in a low room", () => {
+    const low = buildLayoutPrompt({ room: { ...room, height_m: 2, openings: [window_] }, furniture });
+    expect(low).toContain("It is from 0.9 m to 1.9 m above the floor.");
+  });
+
+  it("changes nothing else: the parts that do not say the room, the doors and windows, the furniture, the rules or the arranging are as they were", () => {
+    const [withParts, plainParts] = [sections(prompt), sections(plain)];
+    const other = (parts: string[]) => parts.filter((part) => !/^(THE ROOM|DOORS AND WINDOWS|THE FURNITURE|THE RULES|HOW TO ARRANGE)/.test(part));
+    expect(withParts).toHaveLength(plainParts.length + 1);
+    expect(other(withParts)).toEqual(other(plainParts));
+  });
+
+  it("does not put what the user typed into the prompt: the doors and windows are numbers and letters only", () => {
+    expect(prompt).not.toContain(sofa.color);
+    expect(prompt).not.toContain(bookshelf.material);
+  });
+});

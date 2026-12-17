@@ -7,18 +7,28 @@ import {
   type FurnitureItem,
   type FurnitureLabel,
 } from "./furniture";
+import { MAX_OPENINGS, OPENING_KINDS, OPENING_NAMES, openingProblems, openingSchema, type OpeningKind } from "./openings";
 import { roomSizeSchema } from "./room";
 import { ROOM_SHAPES, roomShapeSchema, shapeProblems, type Room } from "./room-shape";
 
 /**
- * A room: its size, and its shape if it is not a rectangle (US-30). The walls of the shape have to fit
- * the width and the length, which is checked once both are known to be valid.
+ * A room: its size, its shape if it is not a rectangle (US-30), and its doors and windows if it has any
+ * (US-31). The walls of the shape have to fit the width and the length, and the doors and windows have
+ * to fit in their walls, which is checked once all of those are known to be valid.
  */
-export const roomSchema = roomSizeSchema.extend({ shape: roomShapeSchema.optional() }).superRefine((room, context) => {
-  for (const { wall, message } of shapeProblems(room)) {
-    context.addIssue({ code: "custom", path: ["shape", "walls_m", wall], message });
-  }
-});
+export const roomSchema = roomSizeSchema
+  .extend({ shape: roomShapeSchema.optional(), openings: z.array(openingSchema).max(MAX_OPENINGS).optional() })
+  .superRefine((room, context) => {
+    const wrongShape = shapeProblems(room);
+    for (const { wall, message } of wrongShape) {
+      context.addIssue({ code: "custom", path: ["shape", "walls_m", wall], message });
+    }
+    // Which walls there are, and how long, depends on the shape, so the doors and windows are checked against a shape that is right.
+    if (wrongShape.length > 0) return;
+    for (const { index, field, message } of openingProblems(room)) {
+      context.addIssue({ code: "custom", path: ["openings", index, field], message });
+    }
+  });
 
 /**
  * The room as the rest of the app sees it: its size and shape, and the furniture in it. The 3D builder
@@ -125,6 +135,38 @@ function describeShapeIssue(issue: Issue, input: unknown): string {
   return `The room shape must be an object with a kind (one of: ${shapes}) and the length of its walls; a rectangle has no shape.`;
 }
 
+/** What a door or a window of the input is called: "Door 2" by its kind and its place among those of its kind, or "Door or window 3" if its kind is not known. */
+function openingNameAt(input: unknown, position: number): string {
+  const list = valueAt(input, ["room", "openings"]);
+  const kindOf = (index: number) => valueAt(input, ["room", "openings", index, "kind"]);
+  const kind = kindOf(position);
+  if (!Array.isArray(list) || !(OPENING_KINDS as readonly unknown[]).includes(kind)) return `Door or window ${position + 1}`;
+  const number = list.slice(0, position + 1).filter((_, index) => kindOf(index) === kind).length;
+  return `${OPENING_NAMES[kind as OpeningKind]} ${number}`;
+}
+
+/** What is wrong with the doors and windows of the room, in a sentence. One that does not fit its wall already has its sentence. */
+function describeOpeningIssue(issue: Issue, input: unknown): string {
+  if (issue.code === "custom") return issue.message;
+  const [, , position, field] = issue.path;
+  if (typeof position !== "number") {
+    if (issue.code === "too_big") return `A room can have at most ${MAX_OPENINGS} doors and windows together.`;
+    return "The doors and windows of the room must be a list.";
+  }
+  const name = openingNameAt(input, position);
+  const value = valueAt(input, issue.path);
+  switch (field) {
+    case "wall":
+      return `${name}: the wall must be one of the letters a to h.`;
+    case "offset_m":
+      return describeNumber(issue, value, `${name}: the distance from the left end of the wall`, "m");
+    case "width_m":
+      return describeNumber(issue, value, `${name}: the width`, "m");
+    default:
+      return `${name} must be an object with a kind (door or window), a wall, a distance from the left end of the wall and a width.`;
+  }
+}
+
 /** Says in a sentence what one problem found by the schema means, using the input to tell "missing" from "wrong". */
 function describeIssue(issue: Issue, input: unknown): string {
   const [section, index, field] = issue.path;
@@ -143,6 +185,7 @@ function describeIssue(issue: Issue, input: unknown): string {
         : "The room size must be an object with a width, a length and a height.";
     }
     if (index === "shape") return describeShapeIssue(issue, input);
+    if (index === "openings") return describeOpeningIssue(issue, input);
     const name = DIMENSION_NAMES[String(index)] ?? String(index);
     return describeNumber(issue, value, `The room ${name}`, "m");
   }

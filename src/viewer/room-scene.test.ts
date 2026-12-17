@@ -344,3 +344,87 @@ describe("createRoomScene for a room that is not a rectangle (US-30)", () => {
     for (const item of held) expect(freed.has(item), item.type).toBe(true);
   });
 });
+
+describe("createRoomScene with doors and windows (US-31)", () => {
+  const door = { kind: "door" as const, wall: "c" as const, offset_m: 1, width_m: 0.9 };
+  const window_ = { kind: "window" as const, wall: "a" as const, offset_m: 2, width_m: 1.5 };
+
+  it("has nothing more in a room without them, and adds nothing to it", () => {
+    const names = (scene: Scene) => {
+      const found: string[] = [];
+      scene.traverse((object) => found.push(object.name));
+      return found;
+    };
+    // Three.js says so in the console when it is asked to add nothing.
+    const complaints = vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(names(createRoomScene({ ...room, openings: [] }))).toEqual(names(createRoomScene(room)));
+    expect(complaints).not.toHaveBeenCalled();
+    complaints.mockRestore();
+  });
+
+  it("puts a door and a window in their walls, at their places, facing into the room as the walls do", () => {
+    const scene = createRoomScene({ ...room, openings: [door, window_] });
+    scene.updateMatrixWorld(true);
+    // The front wall runs from x = 3 to -3 at z = 2.25: the door is from x = 2 to 1.1, from the floor to 2 m.
+    const doorBox = boxOf(part(scene, "door-1"));
+    expectNear([doorBox.min.x, doorBox.max.x, doorBox.min.y, doorBox.max.y], [1.1, 2, 0, 2], "door");
+    expect(doorBox.max.z).toBeCloseTo(2.25 - 0.005, 6);
+    expectNear(facing(part(scene, "door-1")).toArray(), facing(part(scene, "wall-front")).toArray(), "door");
+    // The back wall runs from x = -3 to 3 at z = -2.25: the window is from x = -1 to 0.5, from 0.9 to 2.1 m.
+    const windowBox = boxOf(part(scene, "window-1"));
+    expectNear([windowBox.min.x, windowBox.max.x, windowBox.min.y, windowBox.max.y], [-1, 0.5, 0.9, 2.1], "window");
+    expect(windowBox.min.z).toBeCloseTo(-2.25 + 0.005, 6);
+    expectNear(facing(part(scene, "window-1")).toArray(), facing(part(scene, "wall-back")).toArray(), "window");
+  });
+
+  it("draws a door brown and a window light blue, each on the side that faces the room, with a frame that shows from both sides", () => {
+    const scene = createRoomScene({ ...room, openings: [door, window_] });
+    const doorLook = part(scene, "door-1").material as MeshLambertMaterial;
+    const windowLook = part(scene, "window-1").material as Material & { color: { getHex(): number } };
+    expect(doorLook.color.getHex()).toBe(0x8b5a2b);
+    expect(windowLook.color.getHex()).toBe(0xbfe3f7);
+    expect([doorLook.side, windowLook.side]).toEqual([FrontSide, FrontSide]);
+    for (const name of ["door-1-frame", "window-1-frame"]) {
+      const frame = part<LineSegments>(scene, name);
+      expect(frame).toBeInstanceOf(LineSegments);
+      // Four sides, of two ends each.
+      expect(frame.geometry.getAttribute("position").count, name).toBe(8);
+      expectNear(boxOf(frame).min.toArray(), boxOf(part(scene, name.replace("-frame", ""))).min.toArray(), name);
+    }
+  });
+
+  it("names them as the user knows them, numbered by kind, and keeps them in the room's group", () => {
+    const scene = createRoomScene({ ...room, openings: [window_, door, { ...window_, wall: "b" as const, offset_m: 1 }] });
+    const group = part<Object3D>(scene, "room");
+    for (const name of ["window-1", "door-1", "window-2", "window-1-frame", "door-1-frame", "window-2-frame"]) {
+      expect(group.getObjectByName(name), name).toBeDefined();
+    }
+  });
+
+  it("puts one in the slanted wall of an angled corner, along it and facing into the room", () => {
+    const angled: Room = { width_m: 4, length_m: 5, height_m: 2.5, shape: { kind: "angled_corner", walls_m: { a: 3, c: 4 } }, openings: [{ ...door, wall: "b", offset_m: 0.2 }] };
+    const scene = createRoomScene(angled);
+    scene.updateMatrixWorld(true);
+    const panel = part(scene, "door-1");
+    const wall = roomWalls(angled)[1];
+    const along = new Vector3(wall.to.x - wall.from.x, 0, wall.to.z - wall.from.z).normalize();
+    // The middle of the door is 0.2 + 0.45 m along the wall from its left end, and a little into the room.
+    const middle = new Vector3(wall.from.x, 1, wall.from.z).addScaledVector(along, 0.65);
+    expectNear([panel.position.x, panel.position.z], [middle.x - along.z * 0.005, middle.z + along.x * 0.005], "slanted");
+    expectNear(facing(panel).toArray(), facing(part(scene, "wall-b")).toArray(), "slanted");
+  });
+
+  it("keeps a door and a window under the ceiling of a low room", () => {
+    const scene = createRoomScene({ width_m: 4, length_m: 4, height_m: 2, openings: [door, window_] });
+    expect(boxOf(part(scene, "door-1")).max.y).toBeCloseTo(1.9, 6);
+    expect(boxOf(part(scene, "window-1")).max.y).toBeCloseTo(1.9, 6);
+  });
+
+  it("frees what the doors and windows hold, with the rest of the room", () => {
+    const scene = createRoomScene({ ...room, openings: [door, window_] });
+    const panel = part(scene, "door-1");
+    const freed = vi.spyOn(panel.geometry as BufferGeometry, "dispose");
+    disposeObject(scene);
+    expect(freed).toHaveBeenCalled();
+  });
+});

@@ -44,8 +44,7 @@ const coffeeTable: FurnitureItem = {
 const success = (
   items: FurnitureItem[] = [sofa],
   unsupported = 0,
-  calls = { used: 1, limit: 10 },
-): DetectOutcome => ({ ok: true, data: { items, unsupported, calls } });
+): DetectOutcome => ({ ok: true, data: { items, unsupported } });
 
 const failure = (overrides: Partial<DetectFailure> = {}): DetectOutcome => ({
   ok: false,
@@ -186,16 +185,6 @@ describe("RoomAnalyzer", () => {
       expect(await screen.findByText(text)).toBeTruthy();
     });
 
-    it("shows how many AI calls the session has used", async () => {
-      detect.mockResolvedValue(success([sofa], 0, { used: 3, limit: 10 }));
-      const { user, add, detectButton } = setup();
-      await add(photo("a.jpg"));
-
-      await user.click(detectButton());
-
-      expect(await screen.findByText("AI calls used this session: 3 of 10")).toBeTruthy();
-    });
-
     it("warns when the photos change after the list was made", async () => {
       detect.mockResolvedValue(success());
       const { user, add, detectButton } = setup();
@@ -244,10 +233,9 @@ describe("RoomAnalyzer", () => {
     it("shows the message for a problem that trying again cannot fix, without a Try again button", async () => {
       detect.mockResolvedValue(
         failure({
-          code: "limit_reached",
-          message: "You have used all 10 AI calls for this session.",
+          code: "invalid_photo",
+          message: "Only JPG, PNG and WebP photos are supported.",
           retryable: false,
-          calls: { used: 10, limit: 10 },
         }),
       );
       const { user, add, detectButton } = setup();
@@ -255,9 +243,9 @@ describe("RoomAnalyzer", () => {
 
       await user.click(detectButton());
 
-      await waitFor(() => expect(error()).toBe("You have used all 10 AI calls for this session."));
+      await waitFor(() => expect(error()).toBe("Only JPG, PNG and WebP photos are supported."));
       expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
-      expect(screen.getByText("AI calls used this session: 10 of 10")).toBeTruthy();
+      expect(screen.queryByText(/AI calls used/)).toBeNull();
       expect(thumbnails()).toEqual(["Preview of a.jpg"]);
     });
 

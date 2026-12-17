@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { toItems, type FurnitureEntry } from "../shared/furniture-list";
+import { describeOpenings } from "../shared/openings";
 import { createRoomDescription, type RoomDescription } from "../shared/room-description";
 import { describeRoomSize, type Room } from "../shared/room-shape";
 import { FurnitureEditor } from "./furniture-editor";
@@ -18,7 +19,7 @@ export function RoomSummary({
   onBack,
   onConfirm,
 }: {
-  /** The room's size, and its shape if it is not a rectangle. */
+  /** The room's size, its shape if it is not a rectangle, and its doors and windows if it has any. */
   size: Room;
   entries: FurnitureEntry[];
   unsupported: number;
@@ -56,6 +57,12 @@ export function RoomSummary({
       <dl>
         <dt className="text-sm text-zinc-600 dark:text-zinc-400">Room size</dt>
         <dd className="text-base font-medium">{describeRoomSize(size)}</dd>
+        {size.openings && size.openings.length > 0 && (
+          <>
+            <dt className="mt-3 text-sm text-zinc-600 dark:text-zinc-400">Doors and windows</dt>
+            <dd className="text-base font-medium">{describeOpenings(size)}</dd>
+          </>
+        )}
       </dl>
 
       <FurnitureEditor entries={entries} unsupported={unsupported} onChange={onEntriesChange} />

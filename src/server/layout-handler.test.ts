@@ -48,7 +48,7 @@ function requestWith(body: unknown, headers: Record<string, string> = {}) {
 }
 
 const failure = async (res: Response) => (await res.json()) as ApiFailure;
-const handlerFor = (model: { generate: GenerateLayoutFn }, limit = 10) => createLayoutHandler({ generate: model.generate, getLimit: () => limit });
+const handlerFor = (model: { generate: GenerateLayoutFn }) => createLayoutHandler({ generate: model.generate });
 const resultsOf = async (res: Response) => ((await res.json()) as LayoutsResponse).results;
 
 describe("POST /api/layout", () => {
@@ -59,7 +59,7 @@ describe("POST /api/layout", () => {
   afterEach(() => vi.restoreAllMocks());
 
   describe("a valid room description, for all three styles (AC1, AC2)", () => {
-    it("returns a layout in each style, with the name of the style and a description, and counts one call for each", async () => {
+    it("returns a layout in each style, with the name of the style and a description, with one call for each", async () => {
       const model = fakeModel({
         spacious: [answerOf(BACK, "Open and airy.")],
         cosy: [answerOf(MIDDLE, "Snug and sociable. Everything is close together.")],
@@ -76,9 +76,8 @@ describe("POST /api/layout", () => {
           { style: "cosy", ok: true, name: "Cosy", description: "Snug and sociable. Everything is close together.", poses: MIDDLE, adjusted: [] },
           { style: "work", ok: true, name: "Work-focused", description: "The desk has the best place.", poses: FRONT, adjusted: [] },
         ],
-        calls: { used: 3, limit: 10 },
       } satisfies LayoutsResponse);
-      expect(res.headers.get("set-cookie")).toContain("ai_calls=3;");
+      expect(res.headers.get("set-cookie")).toBeNull();
       expect(model.generate).toHaveBeenCalledTimes(3);
     });
 
@@ -101,13 +100,6 @@ describe("POST /api/layout", () => {
       ]);
     });
 
-    it("adds to the count the browser already has", async () => {
-      const res = await handlerFor(threeFine())(requestWith({ description }, { cookie: "ai_calls=4" }));
-
-      expect(((await res.json()) as LayoutsResponse).calls).toEqual({ used: 7, limit: 10 });
-      expect(res.headers.get("set-cookie")).toContain("ai_calls=7;");
-    });
-
     it("says which pieces the app moved to stop them overlapping, for each layout, and gives layouts that are fine", async () => {
       // Two tables in the same place in the first layout.
       const overlapping = BACK.map((pose, index) => (index === 1 ? { ...pose, x_m: pose.x_m - 2, z_m: pose.z_m } : pose));
@@ -121,13 +113,6 @@ describe("POST /api/layout", () => {
       expect(cosy.ok && cosy.adjusted).toEqual([]);
     });
 
-    it("makes the styles at the same time, with one count of the session's calls that all of them share", async () => {
-      const model = threeFine();
-      const res = await handlerFor(model, 3)(requestWith({ description }));
-
-      expect(res.status).toBe(200);
-      expect(((await res.json()) as LayoutsResponse).calls).toEqual({ used: 3, limit: 3 });
-    });
   });
 
   describe("some of the styles (AC4)", () => {
@@ -139,10 +124,9 @@ describe("POST /api/layout", () => {
       const body = (await res.json()) as LayoutsResponse;
       expect(body.results.map((result) => result.style)).toEqual(["work", "spacious"]);
       expect(model.generate).toHaveBeenCalledTimes(2);
-      expect(body.calls.used).toBe(2);
     });
 
-    it("makes one style again, told where the layouts that are already made put the pieces, and counts one call", async () => {
+    it("makes one style again, told where the layouts that are already made put the pieces, with one call", async () => {
       const model = fakeModel({ cosy: [answerOf(MIDDLE, "Snug.")] });
       const existing = [{ style: "spacious", poses: BACK }, { style: "work", poses: FRONT }];
 
@@ -151,13 +135,13 @@ describe("POST /api/layout", () => {
       expect(res.status).toBe(200);
       const body = (await res.json()) as LayoutsResponse;
       expect(body.results).toEqual([{ style: "cosy", ok: true, name: "Cosy", description: "Snug.", poses: MIDDLE, adjusted: [] }]);
-      expect(body.calls).toEqual({ used: 1, limit: 10 });
+      expect(model.generate).toHaveBeenCalledTimes(1);
       expect(model.requests[0]).toMatchObject({ style: "cosy", alongside: [], avoid: existing });
     });
   });
 
   describe("a style that has no layout while the others have (AC4)", () => {
-    it("says why for that style, in a sentence for the user, and gives the other two, and counts both calls of the one that was asked twice", async () => {
+    it("says why for that style, in a sentence for the user, and gives the other two, after asking that one twice", async () => {
       const model = fakeModel({ spacious: [answerOf(BACK)], cosy: [badAnswer, badAnswer], work: [answerOf(FRONT)] });
 
       const res = await handlerFor(model)(requestWith({ description }));
@@ -166,18 +150,17 @@ describe("POST /api/layout", () => {
       const body = (await res.json()) as LayoutsResponse;
       expect(body.results.map((result) => result.ok)).toEqual([true, false, true]);
       expect(body.results[1]).toEqual({ style: "cosy", ok: false, name: "Cosy", code: "invalid_answer", message: "The AI could not make a usable Cosy layout this time." } satisfies StyleFailure);
-      expect(body.calls).toEqual({ used: 4, limit: 10 });
-      expect(res.headers.get("set-cookie")).toContain("ai_calls=4;");
+      expect(model.generate).toHaveBeenCalledTimes(4);
     });
 
-    it("uses the second answer of a style whose first was not a layout, and counts both calls", async () => {
+    it("uses the second answer of a style whose first was not a layout", async () => {
       const model = fakeModel({ spacious: [answerOf(BACK)], cosy: [badAnswer, answerOf(MIDDLE)], work: [answerOf(FRONT)] });
 
       const res = await handlerFor(model)(requestWith({ description }));
 
       expect((await resultsOf(res)).every((result) => result.ok)).toBe(true);
       expect(model.requests.filter((request) => request.style === "cosy")[1].feedback).toMatch(/not valid JSON/);
-      expect(res.headers.get("set-cookie")).toContain("ai_calls=4;");
+      expect(model.generate).toHaveBeenCalledTimes(4);
     });
 
     it("tells a style whose call failed that the service was not available, without the provider's error, and keeps the others", async () => {
@@ -189,7 +172,6 @@ describe("POST /api/layout", () => {
       expect(res.status).toBe(200);
       expect(text).toContain("The AI service was not available for the Cosy layout. Please try again in a moment.");
       expect(text).not.toContain("SECRET-KEY-123");
-      expect(res.headers.get("set-cookie")).toContain("ai_calls=3;");
       expect(console.error).toHaveBeenCalledWith("[layout] cosy: the model call failed:", expect.objectContaining({ message: expect.stringContaining("SECRET-KEY-123") }));
     });
 
@@ -220,8 +202,7 @@ describe("POST /api/layout", () => {
       const body = (await res.json()) as LayoutsResponse;
       expect(body.results.map((result) => result.ok)).toEqual([true, false, true]);
       expect(body.results[1]).toEqual({ style: "cosy", ok: false, name: "Cosy", code: "timed_out", message: "The AI took too long to make the Cosy layout. Please try again." } satisfies StyleFailure);
-      // The call was counted, and not asked again.
-      expect(body.calls).toEqual({ used: 3, limit: 10 });
+      // The call was not asked again.
       expect(model.generate).toHaveBeenCalledTimes(3);
     });
 
@@ -277,7 +258,7 @@ describe("POST /api/layout", () => {
         code: "too_similar",
         message: "The Cosy layout was too much like the others: only 1 of 4 pieces was in a different place, and at least 2 are needed.",
       });
-      expect(body.calls.used).toBe(4);
+      expect(model.generate).toHaveBeenCalledTimes(4);
       expect(console.error).toHaveBeenCalledWith(expect.stringContaining("[layout] cosy: too like the other layouts: 1 of 4 pieces in places of their own, 2 needed."));
     });
 
@@ -320,7 +301,6 @@ describe("POST /api/layout", () => {
       // Nothing of the layout that failed is sent: no places, and not what the AI said about it either.
       expect(JSON.stringify(body.results[1])).not.toContain("poses");
       expect(JSON.stringify(body.results[1])).not.toContain("Snug.");
-      expect(body.calls).toEqual({ used: 3, limit: 10 });
       expect(model.generate).toHaveBeenCalledTimes(3);
     });
 
@@ -336,23 +316,10 @@ describe("POST /api/layout", () => {
       expect(await res.text()).not.toMatch(/\(item \d\)/);
     });
 
-    it("tells the style that ran into the limit of calls that the session is used up, and gives the layouts that were made", async () => {
-      const model = threeFine();
-
-      const res = await handlerFor(model, 2)(requestWith({ description }));
-
-      expect(res.status).toBe(200);
-      const body = (await res.json()) as LayoutsResponse;
-      expect(body.results.map((result) => result.ok)).toEqual([true, true, false]);
-      expect(body.results[2]).toEqual({ style: "work", ok: false, name: "Work-focused", code: "limit_reached", message: "You have used all 2 AI calls for this session." });
-      expect(body.calls).toEqual({ used: 2, limit: 2 });
-      expect(res.headers.get("set-cookie")).toContain("ai_calls=2;");
-      expect(model.generate).toHaveBeenCalledTimes(2);
-    });
   });
 
   describe("no layout at all", () => {
-    it("is an error for the whole request, as it was for one layout, when the answers were not layouts: 502, with every call counted", async () => {
+    it("is an error for the whole request, as it was for one layout, when the answers were not layouts: 502, after asking each style twice", async () => {
       const model = fakeModel({ spacious: [badAnswer, badAnswer], cosy: [badAnswer, badAnswer], work: [badAnswer, badAnswer] });
 
       const res = await handlerFor(model)(requestWith({ description }));
@@ -360,12 +327,11 @@ describe("POST /api/layout", () => {
       expect(res.status).toBe(502);
       expect(await failure(res)).toEqual({
         error: { code: "invalid_answer", message: "The AI could not make a usable layout this time. Please try again." },
-        calls: { used: 6, limit: 10 },
       });
-      expect(res.headers.get("set-cookie")).toContain("ai_calls=6;");
+      expect(model.generate).toHaveBeenCalledTimes(6);
     });
 
-    it("says that furniture still overlapped when the app could not fix any of the layouts, and counts a call for each", async () => {
+    it("says that furniture still overlapped when the app could not fix any of the layouts", async () => {
       // Two long thin pieces, each across the whole of a room of 1 m x 1 m in a different way: they cross wherever they are put.
       const across = { ...typicalItem("bookshelf"), width_cm: 100, depth_cm: 10 };
       const upright = { ...typicalItem("bookshelf"), width_cm: 10, depth_cm: 100 };
@@ -383,13 +349,12 @@ describe("POST /api/layout", () => {
           message:
             "The layouts that the AI made still had furniture overlapping, or sticking out of the room, after 3 attempts to fix each of them, so none is shown. Please try again, or check the size of the room and of the furniture.",
         },
-        calls: { used: 3, limit: 10 },
       });
       expect(model.generate).toHaveBeenCalledTimes(3); // a layout that is not fine is not asked for again
       expect(console.error).toHaveBeenCalledWith("[layout] spacious: pieces still overlap after 3 attempts to fix them:", expect.arrayContaining([expect.stringContaining("Bookshelf (item")]));
     });
 
-    it("names the style, as its card does, when the one style that was asked for cannot be fixed, and counts the call", async () => {
+    it("names the style, as its card does, when the one style that was asked for cannot be fixed", async () => {
       const model = fakeModel({ cosy: [crowdedAnswer(CROWDED_UNFIXABLE)] });
 
       const res = await handlerFor(model)(requestWith({ description: crowdedRoom, styles: ["cosy"], existing: [{ style: "spacious", poses: CROWDED_FINE }] }));
@@ -400,11 +365,10 @@ describe("POST /api/layout", () => {
           code: "layout_has_overlaps",
           message: "The Cosy layout still had furniture overlapping, or sticking out of the room, after 3 attempts to fix it, so it is not shown. Try again, or check the size of the room and of the furniture.",
         },
-        calls: { used: 1, limit: 10 },
       });
     });
 
-    it("is a 503 that hides the provider's error from the user, when every call failed, but still counts the calls", async () => {
+    it("is a 503 that hides the provider's error from the user, when every call failed", async () => {
       const down = () => [new Error("403 key=SECRET-KEY-123 is not allowed")];
       const model = fakeModel({ spacious: down(), cosy: down(), work: down() });
 
@@ -415,24 +379,10 @@ describe("POST /api/layout", () => {
       expect(text).toContain("ai_unavailable");
       expect(text).toContain("The AI service is not available right now. Please try again in a moment.");
       expect(text).not.toContain("SECRET-KEY-123");
-      expect(res.headers.get("set-cookie")).toContain("ai_calls=3;");
       expect(model.generate).toHaveBeenCalledTimes(3); // call errors are not retried
     });
 
-    it("is a 502 and not a 429 when only some of the styles ran into the limit and the others gave answers that were not layouts", async () => {
-      // Four calls: the three first tries are not layouts, the first style has the fourth call for its second try, and the second and the third are over the limit.
-      const bad = () => [badAnswer, badAnswer];
-      const model = fakeModel({ spacious: bad(), cosy: bad(), work: bad() });
-
-      const res = await handlerFor(model, 4)(requestWith({ description }));
-
-      expect(res.status).toBe(502);
-      expect((await failure(res)).error.code).toBe("invalid_answer");
-      expect(model.generate).toHaveBeenCalledTimes(4);
-      expect(res.headers.get("set-cookie")).toContain("ai_calls=4;");
-    });
-
-    it("is a 504 that says the AI took too long, when every call ran out of time, and counts the calls without asking again", async () => {
+    it("is a 504 that says the AI took too long, when every call ran out of time, without asking again", async () => {
       const late = () => [new AiTimeoutError(120_000)];
       const model = fakeModel({ spacious: late(), cosy: late(), work: late() });
 
@@ -441,10 +391,8 @@ describe("POST /api/layout", () => {
       expect(res.status).toBe(504);
       expect(await failure(res)).toEqual({
         error: { code: "timed_out", message: "The AI took too long to make the layouts. Please try again." },
-        calls: { used: 3, limit: 10 },
       });
       expect(model.generate).toHaveBeenCalledTimes(3);
-      expect(res.headers.get("set-cookie")).toContain("ai_calls=3;");
     });
 
     it("is a 504, and not a 502, when some calls ran out of time and the others gave answers that were not layouts: the time is what to say", async () => {
@@ -462,16 +410,6 @@ describe("POST /api/layout", () => {
       const res = await handlerFor(model)(requestWith({ description }));
 
       expect(res.status).toBe(503);
-    });
-
-    it("is a 504, and not a 429, when the one call that was left ran out of time and the others never started", async () => {
-      const model = fakeModel({ spacious: [new AiTimeoutError(120_000)], cosy: [answerOf(MIDDLE)], work: [answerOf(FRONT)] });
-
-      // One call left: the first style has it and runs out of time, and the other two are over the limit.
-      const res = await handlerFor(model)(requestWith({ description }, { cookie: "ai_calls=9" }));
-
-      expect(res.status).toBe(504);
-      expect(model.generate).toHaveBeenCalledTimes(1);
     });
 
     it("is a 503 when one call failed and the others gave answers that were not layouts: the service is what to say", async () => {
@@ -505,69 +443,32 @@ describe("POST /api/layout", () => {
       expect(res.status).toBe(502);
       expect(await failure(res)).toEqual({
         error: { code: "too_similar", message: "The Cosy layout was too much like the others: only 0 of 4 pieces were in a different place, and at least 2 are needed." },
-        calls: { used: 1, limit: 10 },
       });
       expect(model.generate).toHaveBeenCalledTimes(1);
     });
 
-    it("is a 429 when every style ran into the limit, which is told as it is for a session that is used up", async () => {
-      // One call left: the first style uses it and is not a layout, so its second call is over the limit, and the others never start.
-      const model = fakeModel({ spacious: [badAnswer, badAnswer], cosy: [answerOf(MIDDLE)], work: [answerOf(FRONT)] });
-
-      const res = await handlerFor(model)(requestWith({ description }, { cookie: "ai_calls=9" }));
-
-      expect(res.status).toBe(429);
-      expect(await failure(res)).toEqual({
-        error: { code: "limit_reached", message: "You have used all 10 AI calls for this session." },
-        calls: { used: 10, limit: 10 },
-      });
-      expect(model.generate).toHaveBeenCalledTimes(1);
-      expect(res.headers.get("set-cookie")).toContain("ai_calls=10;");
-    });
   });
 
-  describe("the call limit", () => {
-    it("blocks a session that has used up its calls, without calling the model", async () => {
+  describe("no limit on the calls", () => {
+    it("answers a browser that still has the count of the old limit of 10 calls, and sets no cookie", async () => {
       const model = threeFine();
 
       const res = await handlerFor(model)(requestWith({ description }, { cookie: "ai_calls=10" }));
 
-      expect(res.status).toBe(429);
-      expect(await failure(res)).toEqual({
-        error: { code: "limit_reached", message: "You have used all 10 AI calls for this session." },
-        calls: { used: 10, limit: 10 },
-      });
-      expect(model.generate).not.toHaveBeenCalled();
-      expect(res.headers.get("set-cookie")).toBeNull(); // nothing changed
-    });
-
-    it("blocks without even reading the request", async () => {
-      const model = threeFine();
-
-      const res = await handlerFor(model)(requestWith("this is not a request", { cookie: "ai_calls=10" }));
-
-      expect(res.status).toBe(429);
-      expect(model.generate).not.toHaveBeenCalled();
-    });
-
-    it("uses the limit it is given", async () => {
-      const model = threeFine();
-
-      const res = await handlerFor(model, 2)(requestWith({ description }, { cookie: "ai_calls=2" }));
-
-      expect(res.status).toBe(429);
-      expect((await failure(res)).calls).toEqual({ used: 2, limit: 2 });
-      expect(model.generate).not.toHaveBeenCalled();
-    });
-
-    it("lets a session with calls left make as many layouts as it has calls, and no more", async () => {
-      const model = threeFine();
-
-      const res = await handlerFor(model)(requestWith({ description }, { cookie: "ai_calls=8" }));
-
       expect(res.status).toBe(200);
-      expect(((await res.json()) as LayoutsResponse).calls).toEqual({ used: 10, limit: 10 });
-      expect(model.generate).toHaveBeenCalledTimes(2);
+      expect((await resultsOf(res)).every((result) => result.ok)).toBe(true);
+      expect(model.generate).toHaveBeenCalledTimes(3);
+      expect(res.headers.get("set-cookie")).toBeNull();
+    });
+
+    it("makes all three styles in request after request", async () => {
+      const handler = handlerFor({ generate: vi.fn<GenerateLayoutFn>(async (request) => answerOf(request.style === "spacious" ? BACK : request.style === "cosy" ? MIDDLE : FRONT)) });
+
+      for (let i = 0; i < 5; i++) {
+        const res = await handler(requestWith({ description }));
+        expect(res.status).toBe(200);
+        expect((await resultsOf(res)).every((result) => result.ok)).toBe(true);
+      }
     });
   });
 
@@ -586,7 +487,7 @@ describe("POST /api/layout", () => {
       ["a style twice", () => requestWith({ description, styles: ["cosy", "cosy"] })],
       ["a layout that is already made for a style that is asked for", () => requestWith({ description, styles: ["cosy"], existing: [{ style: "cosy", poses: BACK }] })],
       ["a layout that is already made with too few places", () => requestWith({ description, styles: ["cosy"], existing: [{ style: "work", poses: BACK.slice(0, 2) }] })],
-    ])("rejects %s, without calling the model or counting a call", async (_name, makeRequest) => {
+    ])("rejects %s, without calling the model", async (_name, makeRequest) => {
       const model = threeFine();
 
       const res = await handlerFor(model)(makeRequest());
@@ -595,7 +496,6 @@ describe("POST /api/layout", () => {
       expect((await failure(res)).error.code).toBe("invalid_request");
       expect((await failure(await handlerFor(model)(makeRequest()))).error.message).toMatch(/^The request is not valid\./);
       expect(model.generate).not.toHaveBeenCalled();
-      expect(res.headers.get("set-cookie")).toBeNull();
     });
 
     it("says what is wrong, in sentences, and which piece", async () => {
@@ -636,7 +536,7 @@ describe("POST /api/layout", () => {
   });
 
   describe("a room that cannot hold its furniture", () => {
-    it("is refused before the model is asked, with a message that says why, and no call is counted", async () => {
+    it("is refused before the model is asked, with a message that says why", async () => {
       const model = threeFine();
       const sofa = { ...typicalItem("sofa"), width_cm: 200, depth_cm: 90 };
       const full = { room: { width_m: 4, length_m: 3, height_m: 2.5 }, furniture: Array.from({ length: 6 }, () => sofa) };
@@ -644,12 +544,10 @@ describe("POST /api/layout", () => {
       const res = await handlerFor(model)(requestWith({ description: full }));
 
       expect(res.status).toBe(422);
-      const { error, calls } = await failure(res);
+      const { error } = await failure(res);
       expect(error.code).toBe("room_too_full");
       expect(error.message).toBe("Your furniture would cover 90% of the floor, which leaves no room for a layout without overlaps. Check the size of the room, or take some furniture out of the list.");
-      expect(calls).toEqual({ used: 0, limit: 10 });
       expect(model.generate).not.toHaveBeenCalled();
-      expect(res.headers.get("set-cookie")).toBeNull();
     });
   });
 
@@ -659,5 +557,60 @@ describe("POST /api/layout", () => {
     await handlerFor(model)(requestWith({ description }));
 
     expect(model.requests.map((request) => request.style)).toEqual([...LAYOUT_STYLES]);
+  });
+});
+
+describe("POST /api/layout: a room with doors (US-31)", () => {
+  beforeEach(() => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  // 1.2 x 1.2 m with a door of 0.9 m in the middle of the front wall: the floor kept clear in front of it is x from -0.45 to
+  // 0.45 and z from -0.3 to 0.6, which leaves strips of 15 cm at the sides and 30 cm at the back, too narrow for a table of 45 cm.
+  const small = { width_m: 1.2, length_m: 1.2, height_m: 2.5, openings: [{ kind: "door" as const, wall: "c" as const, offset_m: 0.15, width_m: 0.9 }] };
+  const blocked = { room: small, furniture: [table] };
+  const middle: ModelAnswer = answerOf([{ x_m: 0, z_m: 0, rotation_deg: 0 }]);
+
+  it("does not show a layout that still has a piece in front of a door, and says so", async () => {
+    const model = fakeModel({ cosy: [middle] });
+
+    const res = await handlerFor(model)(requestWith({ description: blocked, styles: ["cosy"] }));
+
+    expect(res.status).toBe(502);
+    expect((await failure(res)).error).toEqual({
+      code: "layout_has_overlaps",
+      message:
+        "The Cosy layout still had furniture overlapping, sticking out of the room or standing in front of a door, after 3 attempts to fix it, so it is not shown. Try again, or check the size of the room and of the furniture.",
+    });
+  });
+
+  it("says it for all three styles together too", async () => {
+    const model = fakeModel({ spacious: [middle], cosy: [middle], work: [middle] });
+
+    const res = await handlerFor(model)(requestWith({ description: blocked }));
+
+    expect((await failure(res)).error.message).toBe(
+      "The layouts that the AI made still had furniture overlapping, sticking out of the room or standing in front of a door, after 3 attempts to fix each of them, so none is shown. Please try again, or check the size of the room and of the furniture.",
+    );
+  });
+
+  it("moves a piece out from in front of a door, and tells which piece was moved", async () => {
+    // The same room without the strip problem: 3 x 3 m, with the table right in front of the door.
+    const roomy = { ...small, width_m: 3, length_m: 3, openings: [{ ...small.openings[0], offset_m: 1.05 }] };
+    const model = fakeModel({ cosy: [answerOf([{ x_m: 0, z_m: 1.2, rotation_deg: 0 }])] });
+
+    const results = await resultsOf(await handlerFor(model)(requestWith({ description: { room: roomy, furniture: [table] }, styles: ["cosy"] })));
+
+    expect(results[0]).toMatchObject({ ok: true, adjusted: [0] });
+  });
+
+  it("tells the AI about the doors and windows of the room", async () => {
+    const model = fakeModel({ cosy: [answerOf([{ x_m: -0.4, z_m: -0.35, rotation_deg: 0 }])] });
+
+    await handlerFor(model)(requestWith({ description: blocked, styles: ["cosy"] }));
+
+    expect(model.requests[0].description.room.openings).toEqual(small.openings);
   });
 });

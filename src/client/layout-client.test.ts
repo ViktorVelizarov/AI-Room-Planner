@@ -24,10 +24,10 @@ const made = (style: "spacious" | "cosy" | "work", name: string, overrides: obje
 const failed = (style: "spacious" | "cosy" | "work", name: string): StyleResult => ({ style, ok: false, name, code: "invalid_answer", message: `No ${name} layout.` });
 
 const three: StyleResult[] = [made("spacious", "Spacious"), made("cosy", "Cosy"), made("work", "Work-focused")];
-const success: LayoutsResponse = { results: three, calls: { used: 3, limit: 10 } };
+const success: LayoutsResponse = { results: three };
 
 const respond = (body: unknown, status = 200) => vi.fn(async () => Response.json(body, { status }));
-const failureBody = (code: ApiErrorCode, message = "Something is wrong.", calls = { used: 2, limit: 10 }) => ({ error: { code, message }, calls });
+const failureBody = (code: ApiErrorCode, message = "Something is wrong.") => ({ error: { code, message } });
 const sentBody = (send: ReturnType<typeof respond>) => JSON.parse(((send.mock.calls[0] as unknown as [string, RequestInit])[1].body as string)) as LayoutsRequestBody;
 
 describe("requestLayout", () => {
@@ -59,7 +59,7 @@ describe("requestLayout", () => {
   });
 
   it("asks for the styles that it is told, and gives the layouts that are made, for one style to be made again", async () => {
-    const send = respond({ results: [made("cosy", "Cosy")], calls: { used: 1, limit: 10 } });
+    const send = respond({ results: [made("cosy", "Cosy")] });
 
     const outcome = await requestLayout(description, { styles: ["cosy"], existing: [{ style: "spacious", poses }, { style: "work", poses }] }, { send });
 
@@ -78,7 +78,7 @@ describe("requestLayout", () => {
   });
 
   it("gives the styles that have no layout, with why, as long as one has", async () => {
-    const some: LayoutsResponse = { results: [made("spacious", "Spacious"), failed("cosy", "Cosy"), made("work", "Work-focused")], calls: { used: 4, limit: 10 } };
+    const some: LayoutsResponse = { results: [made("spacious", "Spacious"), failed("cosy", "Cosy"), made("work", "Work-focused")] };
 
     expect(await requestLayout(description, {}, { send: respond(some) })).toEqual({ ok: true, data: some });
   });
@@ -86,14 +86,13 @@ describe("requestLayout", () => {
   it("gives a style that ran out of time, with its message, as a style that has no layout", async () => {
     const late: LayoutsResponse = {
       results: [made("spacious", "Spacious"), { style: "cosy", ok: false, name: "Cosy", code: "timed_out", message: "The AI took too long to make the Cosy layout. Please try again." }, made("work", "Work-focused")],
-      calls: { used: 3, limit: 10 },
     };
 
     expect(await requestLayout(description, {}, { send: respond(late) })).toEqual({ ok: true, data: late });
   });
 
   it("gives the answer for one style when one is asked for", async () => {
-    const one: LayoutsResponse = { results: [made("work", "Work-focused")], calls: { used: 1, limit: 10 } };
+    const one: LayoutsResponse = { results: [made("work", "Work-focused")] };
 
     expect(await requestLayout(description, { styles: ["work"] }, { send: respond(one) })).toEqual({ ok: true, data: one });
   });
@@ -114,35 +113,24 @@ describe("requestLayout", () => {
       ["too_similar", 502, true],
       ["ai_unavailable", 503, true],
       ["timed_out", 504, true],
-      ["limit_reached", 429, false],
       ["room_too_full", 422, false],
       ["invalid_description", 400, false],
       ["invalid_request", 400, false],
       ["server_misconfigured", 500, false],
-    ] as [ApiErrorCode, number, boolean][])("gives its message and the calls for %s, and says whether asking again can help", async (code, status, retryable) => {
+    ] as [ApiErrorCode, number, boolean][])("gives its message for %s, and says whether asking again can help", async (code, status, retryable) => {
       const send = respond(failureBody(code, "Words for the user."), status);
 
       const outcome = await requestLayout(description, {}, { send });
 
-      expect(outcome).toEqual({ ok: false, failure: { code, message: "Words for the user.", retryable, calls: { used: 2, limit: 10 } } });
+      expect(outcome).toEqual({ ok: false, failure: { code, message: "Words for the user.", retryable } });
     });
 
-    it("copes with a failure that has no calls in it", async () => {
-      const send = respond({ error: { code: "ai_unavailable", message: "Not now." } }, 503);
+    it("passes on only the code, the message and whether asking again can help, even when the answer has more in it", async () => {
+      const send = respond({ error: { code: "ai_unavailable", message: "Not now." }, calls: { used: 10, limit: 10 } }, 503);
 
       const outcome = await requestLayout(description, {}, { send });
 
-      expect(outcome).toEqual({ ok: false, failure: { code: "ai_unavailable", message: "Not now.", retryable: true, calls: undefined } });
-    });
-  });
-
-  describe("a failure whose calls are not calls", () => {
-    it("leaves the calls out", async () => {
-      const send = respond({ error: { code: "ai_unavailable", message: "Not now." }, calls: "ten" }, 503);
-
-      const outcome = await requestLayout(description, {}, { send });
-
-      expect(outcome).toEqual({ ok: false, failure: { code: "ai_unavailable", message: "Not now.", retryable: true, calls: undefined } });
+      expect(outcome).toEqual({ ok: false, failure: { code: "ai_unavailable", message: "Not now.", retryable: true } });
     });
   });
 
@@ -169,16 +157,15 @@ describe("requestLayout", () => {
 
   describe("an answer that is not one of ours", () => {
     const wrong = { code: "ai_unavailable", message: "Something went wrong on our side. Please try again.", retryable: true };
-    const calls = { used: 3, limit: 10 };
-    const withResults = (results: unknown[]) => respond({ results, calls });
+    const withResults = (results: unknown[]) => respond({ results });
 
     it.each([
       ["text that is not JSON", () => vi.fn(async () => new Response("<html>oops</html>", { status: 200 }))],
       ["a page for an error", () => vi.fn(async () => new Response("Bad gateway", { status: 502 }))],
       ["an object that is not layouts", () => respond({ items: [] })],
-      ["a single layout, as the server answered before styles", () => respond({ layout: poses, adjusted: [], calls })],
+      ["a single layout, as the server answered before styles", () => respond({ layout: poses, adjusted: [] })],
       ["no results", () => withResults([])],
-      ["results that are not a list", () => respond({ results: "three", calls })],
+      ["results that are not a list", () => respond({ results: "three" })],
       ["only some of the styles that were asked for", () => withResults(three.slice(0, 2))],
       ["more results than styles", () => withResults([...three, three[0]])],
       ["the styles in another order", () => withResults([three[1], three[0], three[2]])],
@@ -195,7 +182,7 @@ describe("requestLayout", () => {
       ["a place that is not numbers in the rotation", () => withResults([three[0], made("cosy", "Cosy", { poses: [poses[0], { x_m: 0, z_m: 0, rotation_deg: null }] }), three[2]])],
       ["a place that is not an object", () => withResults([three[0], made("cosy", "Cosy", { poses: [poses[0], null] }), three[2]])],
       // JSON has no infinity, but a number written like this is read as one.
-      ["a place that is not finite", () => vi.fn(async () => new Response('{"results":[{"style":"spacious","ok":true,"name":"Spacious","description":"x","poses":[{"x_m":0,"z_m":1.45,"rotation_deg":180},{"x_m":1e999,"z_m":0,"rotation_deg":0}],"adjusted":[]},{"style":"cosy","ok":false,"name":"Cosy","code":"invalid_answer","message":"No."},{"style":"work","ok":false,"name":"Work-focused","code":"invalid_answer","message":"No."}],"calls":{"used":3,"limit":10}}'))],
+      ["a place that is not finite", () => vi.fn(async () => new Response('{"results":[{"style":"spacious","ok":true,"name":"Spacious","description":"x","poses":[{"x_m":0,"z_m":1.45,"rotation_deg":180},{"x_m":1e999,"z_m":0,"rotation_deg":0}],"adjusted":[]},{"style":"cosy","ok":false,"name":"Cosy","code":"invalid_answer","message":"No."},{"style":"work","ok":false,"name":"Work-focused","code":"invalid_answer","message":"No."}]}'))],
       ["pieces moved that are not in the list", () => withResults([three[0], made("cosy", "Cosy", { adjusted: [5] }), three[2]])],
       ["pieces moved that are not whole numbers", () => withResults([three[0], made("cosy", "Cosy", { adjusted: [0.5] }), three[2]])],
       ["pieces moved that are not a list", () => withResults([three[0], made("cosy", "Cosy", { adjusted: "1" }), three[2]])],
@@ -207,10 +194,9 @@ describe("requestLayout", () => {
       ["a failure with a message that is not text", () => withResults([three[0], { style: "cosy", ok: false, name: "Cosy", code: "invalid_answer", message: 5 }, three[2]])],
       ["a result that says neither that it worked nor that it did not", () => withResults([three[0], made("cosy", "Cosy", { ok: "yes" }), three[2]])],
       ["a result that is not an object", () => withResults([three[0], null, three[2]])],
-      ["an error with a code that is not text", () => respond({ error: { code: 502, message: "No." }, calls }, 502)],
-      ["an error with no message", () => respond({ error: { code: "ai_unavailable" }, calls }, 503)],
-      ["an error with a message that is not text", () => respond({ error: { code: "ai_unavailable", message: 5 }, calls }, 503)],
-      ["no calls", () => respond({ results: three })],
+      ["an error with a code that is not text", () => respond({ error: { code: 502, message: "No." } }, 502)],
+      ["an error with no message", () => respond({ error: { code: "ai_unavailable" } }, 503)],
+      ["an error with a message that is not text", () => respond({ error: { code: "ai_unavailable", message: 5 } }, 503)],
       ["layouts that come with an error status", () => respond(success, 500)],
     ])("is a failure that asking again can help, for %s", async (_name, makeSend) => {
       const outcome = await requestLayout(description, {}, { send: makeSend() });
@@ -219,7 +205,7 @@ describe("requestLayout", () => {
     });
 
     it("is one too when the answer has the styles in the wrong order for the styles that were asked for", async () => {
-      const outcome = await requestLayout(description, { styles: ["work", "spacious"] }, { send: respond({ results: [three[0], three[2]], calls }) });
+      const outcome = await requestLayout(description, { styles: ["work", "spacious"] }, { send: respond({ results: [three[0], three[2]] }) });
 
       expect(outcome).toEqual({ ok: false, failure: wrong });
     });
@@ -227,9 +213,9 @@ describe("requestLayout", () => {
     it("takes the answer for the styles that were asked for, in the order that they were asked for", async () => {
       const results = [three[2], three[0]];
 
-      const outcome = await requestLayout(description, { styles: ["work", "spacious"] }, { send: respond({ results, calls }) });
+      const outcome = await requestLayout(description, { styles: ["work", "spacious"] }, { send: respond({ results }) });
 
-      expect(outcome).toEqual({ ok: true, data: { results, calls } });
+      expect(outcome).toEqual({ ok: true, data: { results } });
     });
   });
 });

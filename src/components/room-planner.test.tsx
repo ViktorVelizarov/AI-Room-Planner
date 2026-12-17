@@ -65,7 +65,6 @@ const success: DetectOutcome = {
       { label: "sofa", width_cm: 200, depth_cm: 90, height_cm: 85, color: "grey", material: "fabric" },
     ],
     unsupported: 0,
-    calls: { used: 1, limit: 10 },
   },
 };
 
@@ -646,11 +645,11 @@ describe("RoomPlanner: the layouts (US-21)", () => {
     code: "invalid_answer",
     message: `The AI could not make a usable ${STYLE_NAMES[style]} layout this time.`,
   });
-  const layoutsFor = (count: number, failing: LayoutStyle[] = [], calls = { used: 3, limit: 10 }): LayoutOutcome => ({
+  const layoutsFor = (count: number, failing: LayoutStyle[] = []): LayoutOutcome => ({
     ok: true,
-    data: { results: LAYOUT_STYLES.map((style) => (failing.includes(style) ? failedStyle(style) : styledFor(style, count))), calls },
+    data: { results: LAYOUT_STYLES.map((style) => (failing.includes(style) ? failedStyle(style) : styledFor(style, count))) },
   });
-  const oneStyle = (style: LayoutStyle, count: number, calls = { used: 4, limit: 10 }): LayoutOutcome => ({ ok: true, data: { results: [styledFor(style, count)], calls } });
+  const oneStyle = (style: LayoutStyle, count: number): LayoutOutcome => ({ ok: true, data: { results: [styledFor(style, count)] } });
 
   const card = (style: LayoutStyle) => within(screen.getByRole("heading", { name: STYLE_NAMES[style], level: 5 }).closest("li")!);
   const show = (user: ReturnType<typeof userEvent.setup>, style: LayoutStyle) => user.click(card(style).getByRole("button", { name: "Show in the 3D room" }));
@@ -781,7 +780,7 @@ describe("RoomPlanner: the layouts (US-21)", () => {
 
     it("shows the first layout of a new set of three, and not the one that was chosen before", async () => {
       detect.mockResolvedValue(success);
-      layoutRequest.mockResolvedValueOnce(layoutsFor(1)).mockResolvedValueOnce(layoutsFor(1, [], { used: 6, limit: 10 }));
+      layoutRequest.mockResolvedValueOnce(layoutsFor(1)).mockResolvedValueOnce(layoutsFor(1, []));
       const { user, step } = await setupToSummary();
       await open3dRoom(user);
       await user.click(generateButton());
@@ -798,7 +797,7 @@ describe("RoomPlanner: the layouts (US-21)", () => {
 
     it("replaces all the layouts when a new set comes, so that a style that the new set has no answer for is not left over from the old", async () => {
       detect.mockResolvedValue(success);
-      const twoOnly: LayoutOutcome = { ok: true, data: { results: [styledFor("spacious", 1), failedStyle("cosy")], calls: { used: 6, limit: 10 } } };
+      const twoOnly: LayoutOutcome = { ok: true, data: { results: [styledFor("spacious", 1), failedStyle("cosy")] } };
       layoutRequest.mockResolvedValueOnce(layoutsFor(1)).mockResolvedValueOnce(twoOnly);
       const { user, step } = await setupToSummary();
       await open3dRoom(user);
@@ -1111,7 +1110,7 @@ describe("RoomPlanner: the layouts (US-21)", () => {
 
     it("has the buttons of a new set of three when it comes, with the first layout shown, and not the old ones", async () => {
       const { user } = await withLayouts();
-      layoutRequest.mockResolvedValueOnce(layoutsFor(1, [], { used: 6, limit: 10 }));
+      layoutRequest.mockResolvedValueOnce(layoutsFor(1, []));
       await user.click(buttonFor("work"));
       await waitFor(() => expect(chosen("work")).toBe("true"));
 
@@ -1212,7 +1211,7 @@ describe("RoomPlanner: the layouts (US-21)", () => {
   describe("a style that fails while the others work (AC4)", () => {
     it("shows the other two, a message for the failed one, and shows the first that worked in the 3D room", async () => {
       detect.mockResolvedValue(success);
-      layoutRequest.mockResolvedValue(layoutsFor(1, ["cosy"], { used: 4, limit: 10 }));
+      layoutRequest.mockResolvedValue(layoutsFor(1, ["cosy"]));
       const { user, step } = await setupToSummary();
       await open3dRoom(user);
 
@@ -1223,12 +1222,12 @@ describe("RoomPlanner: the layouts (US-21)", () => {
       expect(card("spacious").getByRole("table")).toBeTruthy();
       expect(card("work").getByRole("table")).toBeTruthy();
       expect(pressed("spacious")).toBe("true");
-      expect(inThe3dRoom(step).getByText("AI calls used this session: 4 of 10")).toBeTruthy();
+      expect(inThe3dRoom(step).queryByText(/AI calls used/)).toBeNull();
     });
 
     it("makes only that style again, told the layouts that worked, and puts the new layout in its card without changing what the 3D room shows", async () => {
       detect.mockResolvedValue(success);
-      layoutRequest.mockResolvedValueOnce(layoutsFor(1, ["cosy"], { used: 4, limit: 10 })).mockResolvedValueOnce(oneStyle("cosy", 1, { used: 5, limit: 10 }));
+      layoutRequest.mockResolvedValueOnce(layoutsFor(1, ["cosy"])).mockResolvedValueOnce(oneStyle("cosy", 1));
       const { user, step } = await setupToSummary();
       await open3dRoom(user);
       await user.click(generateButton());
@@ -1251,7 +1250,6 @@ describe("RoomPlanner: the layouts (US-21)", () => {
       expect(pressed("work")).toBe("true");
       expect(pressed("cosy")).toBe("false");
       expect(viewers[0].showFurniture).toHaveBeenCalledTimes(showingsBefore);
-      expect(inThe3dRoom(step).getByText("AI calls used this session: 5 of 10")).toBeTruthy();
       expect(inThe3dRoom(step).queryByText("The AI could not make a usable Cosy layout this time.")).toBeNull();
     });
 
@@ -1273,7 +1271,7 @@ describe("RoomPlanner: the layouts (US-21)", () => {
       detect.mockResolvedValue(success);
       layoutRequest
         .mockResolvedValueOnce(layoutsFor(1, ["cosy"]))
-        .mockResolvedValueOnce({ ok: false, failure: { code: "ai_unavailable", message: "The AI service is not available right now. Please try again in a moment.", retryable: true, calls: { used: 5, limit: 10 } } });
+        .mockResolvedValueOnce({ ok: false, failure: { code: "ai_unavailable", message: "The AI service is not available right now. Please try again in a moment.", retryable: true } });
       const { user, step } = await setupToSummary();
       await open3dRoom(user);
       await user.click(generateButton());
@@ -1290,7 +1288,7 @@ describe("RoomPlanner: the layouts (US-21)", () => {
     detect.mockResolvedValue(success);
     layoutRequest.mockResolvedValue({
       ok: false,
-      failure: { code: "invalid_answer", message: "The AI could not make a usable layout this time. Please try again.", retryable: true, calls: { used: 6, limit: 10 } },
+      failure: { code: "invalid_answer", message: "The AI could not make a usable layout this time. Please try again.", retryable: true },
     });
     const { user, step } = await setupToSummary();
     await open3dRoom(user);
@@ -1491,5 +1489,68 @@ describe("RoomPlanner: a room that is not a rectangle (US-30)", () => {
 
     expect(createViewer).toHaveBeenCalledTimes(2);
     expect(createViewer).toHaveBeenLastCalledWith(expect.any(HTMLElement), { width_m: 4, length_m: 5, height_m: 2.5, shape: { ...lShape, walls_m: { b: 2.5, c: 2 } } });
+  });
+});
+
+describe("RoomPlanner: a room with doors and windows (US-31)", () => {
+  const door = { kind: "door", wall: "c", offset_m: 1.55, width_m: 0.9 };
+  const window_ = { kind: "window", wall: "a", offset_m: 1.4, width_m: 1.2 };
+
+  /** Detects the furniture and gives the room of 4 x 5 m a door in its front wall and a window in its back wall, as they are added. */
+  const toARoomWithADoorAndAWindow = async () => {
+    detect.mockResolvedValue(success);
+    const view = setup();
+    await view.detectFurniture();
+    await view.user.click(screen.getByRole("button", { name: "Continue to room size" }));
+    await view.user.click(screen.getByRole("button", { name: "Add a door" }));
+    await view.user.click(screen.getByRole("button", { name: "Add a window" }));
+    await view.user.click(screen.getByRole("button", { name: "Continue" }));
+    return view;
+  };
+
+  it("says what the step asks for, the doors and windows too", async () => {
+    detect.mockResolvedValue(success);
+    const view = setup();
+    await view.detectFurniture();
+    await view.user.click(screen.getByRole("button", { name: "Continue to room size" }));
+
+    expect(within(view.step("Room size")!).getByText(/add its doors and windows, so the 3D room and the layouts match it/)).toBeTruthy();
+  });
+
+  it("shows the doors and windows in the next step, and puts them in the room description and the 3D room", async () => {
+    const { user, step } = await toARoomWithADoorAndAWindow();
+    expect(within(step("Your room")!).getByText("1 door in wall C and 1 window in wall A")).toBeTruthy();
+
+    await open3dRoom(user);
+
+    const json = within(step("3D room")!).getByRole("region", { name: "Room description JSON" }).textContent!;
+    expect(JSON.parse(json).room).toEqual({ width_m: 4, length_m: 5, height_m: 2.5, openings: [door, window_] });
+    expect(createViewer).toHaveBeenCalledWith(expect.any(HTMLElement), { width_m: 4, length_m: 5, height_m: 2.5, openings: [door, window_] });
+  });
+
+  it("asks for layouts of the room with its doors and windows", async () => {
+    layoutRequest.mockResolvedValue({ ok: false, failure: { code: "ai_unavailable", message: "Not now.", retryable: true } } as LayoutOutcome);
+    const { user } = await toARoomWithADoorAndAWindow();
+    await open3dRoom(user);
+
+    await user.click(screen.getByRole("button", { name: "Generate layouts" }));
+
+    expect(layoutRequest.mock.calls[0][0].room.openings).toEqual([door, window_]);
+  });
+
+  it("still has them when the user goes back, and makes a new 3D room when one is taken away", async () => {
+    const { user, step } = await toARoomWithADoorAndAWindow();
+    await open3dRoom(user);
+    await user.click(screen.getByRole("button", { name: "Back to your room" }));
+    await user.click(screen.getByRole("button", { name: "Back to room size" }));
+
+    expect(screen.getByRole("group", { name: "Door 1" })).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Remove window 1" }));
+    await user.click(screen.getByRole("button", { name: "Continue" }));
+    expect(within(step("Your room")!).getByText("1 door in wall C")).toBeTruthy();
+    await open3dRoom(user);
+
+    expect(createViewer).toHaveBeenCalledTimes(2);
+    expect(createViewer).toHaveBeenLastCalledWith(expect.any(HTMLElement), { width_m: 4, length_m: 5, height_m: 2.5, openings: [door] });
   });
 });

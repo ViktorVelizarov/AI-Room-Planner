@@ -262,6 +262,20 @@ describe("RoomSizeForm: the shape of the room", () => {
     expect(document.activeElement).toBe(wallField("C"));
   });
 
+  it("shows the message of a wall that Continue moves the focus to, also when the user has not been in it", async () => {
+    // The width makes wall C too long, while the focus is in the width; Continue moves it to wall C, and leaving the width
+    // in the same event must not take away the message that Continue shows.
+    const { user, enter, continueButton } = setup();
+    await user.click(shapeOption("L-shape"));
+    await enter("Width (m)", "1.5");
+
+    await user.click(continueButton());
+
+    expect(document.activeElement).toBe(wallField("C"));
+    expect(wallField("C").getAttribute("aria-invalid")).toBe("true");
+    expect(screen.getByText("Wall C must be at most 1.4 m, because the room is 1.5 m wide.")).toBeTruthy();
+  });
+
   it("starts with the shape it is given, with its walls", () => {
     render(
       <RoomSizeForm

@@ -1,4 +1,4 @@
-import type { ApiErrorCode, ApiFailure, Calls, LayoutsRequestBody, LayoutsResponse, StyleFailureCode, StyleResult } from "../shared/api";
+import type { ApiErrorCode, ApiFailure, LayoutsRequestBody, LayoutsResponse, StyleFailureCode, StyleResult } from "../shared/api";
 import type { Pose } from "../shared/layout";
 import { LAYOUT_STYLES, isLayoutStyle, type LayoutStyle } from "../shared/layout-styles";
 import type { RoomDescription } from "../shared/room-description";
@@ -9,8 +9,6 @@ export type LayoutFailure = {
   message: string;
   /** Whether asking again can help. */
   retryable: boolean;
-  /** The session's AI calls, when the server said. */
-  calls?: Calls;
 };
 
 export type LayoutOutcome =
@@ -20,11 +18,11 @@ export type LayoutOutcome =
 /** Errors that come from the AI side and may not happen again. The rest need the user to change something. */
 const RETRYABLE: ApiErrorCode[] = ["invalid_answer", "layout_has_overlaps", "too_similar", "timed_out", "ai_unavailable"];
 
-const STYLE_FAILURE_CODES: StyleFailureCode[] = ["invalid_answer", "layout_has_overlaps", "too_similar", "limit_reached", "timed_out", "ai_unavailable"];
+const STYLE_FAILURE_CODES: StyleFailureCode[] = ["invalid_answer", "layout_has_overlaps", "too_similar", "timed_out", "ai_unavailable"];
 
-// The server makes the styles at the same time, each with up to two calls to Gemini, and may make one of them
+// The server makes the styles at the same time, each with up to two calls to the AI, and may make one of them
 // once more: that is up to two rounds of two calls one after the other, each call with a deadline of its own that
-// is at most 150 s (GEMINI_LAYOUT_TIMEOUT_S). So the server ends a request on its own long before this, which only
+// is at most 150 s (LAYOUT_TIMEOUT_S). So the server ends a request on its own long before this, which only
 // keeps a request from hanging for ever.
 const REQUEST_TIMEOUT_MS = 600_000;
 
@@ -61,8 +59,7 @@ const isLayoutsResponse = (body: unknown, pieces: number, styles: readonly Layou
   Array.isArray(body.results) &&
   body.results.length === styles.length &&
   body.results.every((result, index) => isStyleResult(result, pieces) && result.style === styles[index]) &&
-  body.results.some((result) => result.ok === true) &&
-  isObject(body.calls);
+  body.results.some((result) => result.ok === true);
 
 const isApiFailure = (body: unknown): body is ApiFailure =>
   isObject(body) &&
@@ -131,7 +128,6 @@ export async function requestLayout(
       code: json.error.code,
       message: json.error.message,
       retryable: RETRYABLE.includes(json.error.code),
-      calls: isObject(json.calls) ? json.calls : undefined,
     });
   }
 

@@ -9,7 +9,7 @@ import {
   type MadeLayout,
 } from "../shared/layout-styles";
 import type { RoomDescription } from "../shared/room-description";
-import { generateLayoutWithGemini } from "./gemini";
+import { generateLayoutWithAi } from "./layout-model";
 import { LayoutError, LayoutOverlapError, RoomTooFullError, generateLayout } from "./layout";
 import type { GenerateLayoutFn } from "./types";
 
@@ -69,7 +69,7 @@ async function attempt(
 export async function generateLayouts(
   description: RoomDescription,
   styles: readonly LayoutStyle[],
-  generate: GenerateLayoutFn = generateLayoutWithGemini,
+  generate: GenerateLayoutFn = generateLayoutWithAi,
   existing: readonly MadeLayout[] = [],
 ): Promise<StyleOutcome[]> {
   const tooFull = whyNoLayoutIsPossible(description);

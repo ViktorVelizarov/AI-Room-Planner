@@ -9,12 +9,10 @@ const success: DetectResponse = {
     { label: "sofa", width_cm: 200, depth_cm: 90, height_cm: 85, color: "grey", material: "fabric" },
   ],
   unsupported: 0,
-  calls: { used: 1, limit: 10 },
 };
 
 const failureBody = (code: ApiFailure["error"]["code"], message = "Something happened."): ApiFailure => ({
   error: { code, message },
-  calls: { used: 2, limit: 10 },
 });
 
 const reply = (body: unknown, status = 200) => async () => Response.json(body, { status });
@@ -40,18 +38,17 @@ describe("requestDetection", () => {
     it.each([
       ["invalid_answer", true],
       ["ai_unavailable", true],
-      ["limit_reached", false],
       ["invalid_photo", false],
       ["photo_too_large", false],
       ["server_misconfigured", false],
-    ] as const)("passes on the message and the call count for %s (can try again: %s)", async (code, retryable) => {
+    ] as const)("passes on the message for %s (can try again: %s)", async (code, retryable) => {
       const send = reply(failureBody(code, "Shown to the user."), 503);
 
       const outcome = await requestDetection([file("a.jpg")], { prepare: async (f) => f, send });
 
       expect(outcome).toEqual({
         ok: false,
-        failure: { code, message: "Shown to the user.", retryable, calls: { used: 2, limit: 10 } },
+        failure: { code, message: "Shown to the user.", retryable },
       });
     });
   });

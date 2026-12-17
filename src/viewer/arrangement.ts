@@ -1,6 +1,7 @@
 import { intoPolygon } from "../shared/footprint";
 import type { FurnitureItem } from "../shared/furniture";
 import { placeNearest } from "../shared/layout-fix";
+import { doorAreas } from "../shared/openings";
 import { notFloor, type Room } from "../shared/room-shape";
 
 /**
@@ -33,11 +34,13 @@ const STEP_M = 0.01;
  * of it, and a row that has no such place for a piece starts further forward. Rows waste the floor
  * beside a narrow part, so a piece that they would put past the front wall goes to the nearest free
  * place on the floor instead, with the same gaps, if there is one; only one that has none is past it.
+ * The rows go round the floor in front of a door in the same way (US-31), in a rectangle too.
  */
 export function arrangeInRows(room: Room, items: readonly FurnitureItem[]): Placement[] {
   const left = -room.width_m / 2 + WALL_GAP_M;
   const available = room.width_m - 2 * WALL_GAP_M;
-  const outside = notFloor(room);
+  // What the rows go round: the part that is not floor, and the floor in front of each door.
+  const outside = [...notFloor(room), ...doorAreas(room).map((area) => area.corners)];
   const clear = (x: number, z: number, width: number, depth: number) =>
     outside.every((part) => !intoPolygon({ x_m: x + width / 2, z_m: z + depth / 2, width_m: width, depth_m: depth, rotation_deg: 0 }, part, WALL_GAP_M));
   // The back edge of the row, and how deep the pieces in it are so far.

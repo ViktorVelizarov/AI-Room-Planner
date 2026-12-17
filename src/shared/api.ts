@@ -3,15 +3,11 @@ import type { Pose } from "./layout";
 import type { LayoutStyle } from "./layout-styles";
 import type { RoomDescription } from "./room-description";
 
-/** AI calls made so far in this session, and the most that are allowed. */
-export type Calls = { used: number; limit: number };
-
 export type ApiErrorCode =
   | "invalid_photo"
   | "photo_too_large"
   | "invalid_description"
   | "invalid_request"
-  | "limit_reached"
   | "room_too_full"
   | "invalid_answer"
   | "layout_has_overlaps"
@@ -25,7 +21,6 @@ export type DetectResponse = {
   items: FurnitureItem[];
   /** Things the AI found that are not a supported furniture type. They are not in `items`. */
   unsupported: number;
-  calls: Calls;
 };
 
 /** A layout in one style (US-21): where each piece goes, and what the layout is about. */
@@ -43,7 +38,7 @@ export type StyledLayout = {
 };
 
 /** Why one style has no layout, when the others may have one. */
-export type StyleFailureCode = "invalid_answer" | "layout_has_overlaps" | "too_similar" | "limit_reached" | "timed_out" | "ai_unavailable";
+export type StyleFailureCode = "invalid_answer" | "layout_has_overlaps" | "too_similar" | "timed_out" | "ai_unavailable";
 
 /** A style that has no layout. The message is safe to show to the user. */
 export type StyleFailure = {
@@ -71,11 +66,9 @@ export type LayoutsRequestBody = {
  */
 export type LayoutsResponse = {
   results: StyleResult[];
-  calls: Calls;
 };
 
 /** Body of every failed API response. `message` is safe to show to the user. */
 export type ApiFailure = {
   error: { code: ApiErrorCode; message: string };
-  calls: Calls;
 };

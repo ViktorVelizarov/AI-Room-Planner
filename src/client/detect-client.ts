@@ -1,4 +1,4 @@
-import type { ApiErrorCode, ApiFailure, Calls, DetectResponse } from "../shared/api";
+import type { ApiErrorCode, ApiFailure, DetectResponse } from "../shared/api";
 import { preparePhoto } from "./resize-photo";
 
 export type DetectFailure = {
@@ -7,8 +7,6 @@ export type DetectFailure = {
   message: string;
   /** Whether trying the same photos again can help. */
   retryable: boolean;
-  /** The session's AI calls, when the server said. */
-  calls?: Calls;
 };
 
 export type DetectOutcome =
@@ -25,7 +23,7 @@ const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null;
 
 const isDetectResponse = (body: unknown): body is DetectResponse =>
-  isObject(body) && Array.isArray(body.items) && isObject(body.calls);
+  isObject(body) && Array.isArray(body.items);
 
 const isApiFailure = (body: unknown): body is ApiFailure =>
   isObject(body) &&
@@ -92,7 +90,6 @@ export async function requestDetection(
       code: body.error.code,
       message: body.error.message,
       retryable: RETRYABLE.includes(body.error.code),
-      calls: body.calls,
     });
   }
 

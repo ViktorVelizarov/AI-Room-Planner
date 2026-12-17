@@ -321,3 +321,32 @@ describe("a room that is not a rectangle (US-30)", () => {
     expect(layoutKey({ room: { ...lRoom, shape: { kind: "l_shape", walls_m: { c: 2, b: 2 } } }, furniture: [sofa] })).toBe(layoutKey(description));
   });
 });
+
+describe("layoutKey with doors and windows (US-31)", () => {
+  const door = { kind: "door" as const, wall: "c" as const, offset_m: 1.55, width_m: 0.9 };
+  const window_ = { kind: "window" as const, wall: "a" as const, offset_m: 1.4, width_m: 1.2 };
+  const description = { room: { ...room, openings: [door, window_] }, furniture: [sofa, table] };
+
+  it("is the key it was for a room without them, with no list or an empty one", () => {
+    expect(layoutKey({ room: { ...room, openings: [] }, furniture: [sofa, table] })).toBe(layoutKey({ room, furniture: [sofa, table] }));
+    expect(layoutKey({ room, furniture: [sofa] })).toBe(JSON.stringify([5, 4, [["sofa", 200, 90]]]));
+  });
+
+  it.each([
+    ["a door more", { ...description, room: { ...description.room, openings: [door, window_, { ...door, wall: "b" as const }] } }],
+    ["a window less", { ...description, room: { ...description.room, openings: [door] } }],
+    ["the wall of a door", { ...description, room: { ...description.room, openings: [{ ...door, wall: "d" as const }, window_] } }],
+    ["where a door is in its wall", { ...description, room: { ...description.room, openings: [{ ...door, offset_m: 1 }, window_] } }],
+    ["the width of a window", { ...description, room: { ...description.room, openings: [door, { ...window_, width_m: 2 }] } }],
+    ["the kind of one", { ...description, room: { ...description.room, openings: [{ ...door, kind: "window" as const }, window_] } }],
+  ])("is not the same when %s is not", (_name, other) => {
+    expect(layoutKey(other)).not.toBe(layoutKey(description));
+  });
+
+  it("is not the key of the room without them, nor of a shaped room, and still the same when only the colours are not", () => {
+    expect(layoutKey(description)).not.toBe(layoutKey({ room, furniture: [sofa, table] }));
+    const shaped = { ...room, shape: { kind: "l_shape" as const, walls_m: { b: 2, c: 2 } } };
+    expect(layoutKey({ room: { ...shaped, openings: [window_] }, furniture: [sofa] })).not.toBe(layoutKey({ room: shaped, furniture: [sofa] }));
+    expect(layoutKey({ ...description, furniture: [{ ...sofa, color: "red" }, table] })).toBe(layoutKey(description));
+  });
+});

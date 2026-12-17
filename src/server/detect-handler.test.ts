@@ -41,11 +41,11 @@ describe("POST /api/detect", () => {
   const setup = (...answers: ModelAnswer[]) => {
     const generate = vi.fn<GenerateFn>();
     for (const answer of answers) generate.mockResolvedValueOnce(answer);
-    return { generate, POST: createDetectHandler({ generate, getLimit: () => 10 }) };
+    return { generate, POST: createDetectHandler({ generate }) };
   };
 
   describe("a valid photo", () => {
-    it("returns the furniture and counts one call", async () => {
+    it("returns the furniture after one call", async () => {
       const { generate, POST } = setup(goodAnswer);
 
       const res = await POST(requestWith(jpeg()));
@@ -55,16 +55,15 @@ describe("POST /api/detect", () => {
       expect(await res.json()).toEqual({
         items: [sofa],
         unsupported: 0,
-        calls: { used: 1, limit: 10 },
       } satisfies DetectResponse);
-      expect(res.headers.get("set-cookie")).toContain("ai_calls=1;");
+      expect(res.headers.get("set-cookie")).toBeNull();
       expect(generate).toHaveBeenCalledTimes(1);
       expect(generate).toHaveBeenCalledWith([
         { data: Buffer.from(photoBytes).toString("base64"), mimeType: "image/jpeg" },
       ]);
     });
 
-    it("sends several photos of a room together, in order, as one counted call", async () => {
+    it("sends several photos of a room together, in order, as one call", async () => {
       const { generate, POST } = setup(goodAnswer);
       const png = new File([new Uint8Array([9, 9])], "b.png", { type: "image/png" });
 
@@ -76,27 +75,15 @@ describe("POST /api/detect", () => {
         { data: Buffer.from(photoBytes).toString("base64"), mimeType: "image/jpeg" },
         { data: Buffer.from([9, 9]).toString("base64"), mimeType: "image/png" },
       ]);
-      expect((await res.json()).calls.used).toBe(1);
     });
 
-    it("adds to the count the browser already has", async () => {
-      const { POST } = setup(goodAnswer);
-
-      const res = await POST(requestWith(jpeg(), { cookie: "ai_calls=4" }));
-
-      expect((await res.json()).calls).toEqual({ used: 5, limit: 10 });
-      expect(res.headers.get("set-cookie")).toContain("ai_calls=5;");
-    });
-
-    it("counts the retry as a second call", async () => {
+    it("asks again once when the first answer cannot be used", async () => {
       const { generate, POST } = setup(badAnswer, goodAnswer);
 
       const res = await POST(requestWith(jpeg()));
 
       expect(res.status).toBe(200);
       expect(generate).toHaveBeenCalledTimes(2);
-      expect((await res.json()).calls.used).toBe(2);
-      expect(res.headers.get("set-cookie")).toContain("ai_calls=2;");
     });
 
     it("leaves out items of an unsupported type", async () => {
@@ -110,54 +97,23 @@ describe("POST /api/detect", () => {
     });
   });
 
-  describe("the call limit", () => {
-    it("blocks a session that has used up its calls, without calling the model", async () => {
+  describe("no limit on the calls", () => {
+    it("answers a browser that still has the count of the old limit of 10 calls, and sets no cookie", async () => {
       const { generate, POST } = setup(goodAnswer);
 
       const res = await POST(requestWith(jpeg(), { cookie: "ai_calls=10" }));
 
-      expect(res.status).toBe(429);
-      expect(await failure(res)).toEqual({
-        error: {
-          code: "limit_reached",
-          message: "You have used all 10 AI calls for this session.",
-        },
-        calls: { used: 10, limit: 10 },
-      });
-      expect(generate).not.toHaveBeenCalled();
-      expect(res.headers.get("set-cookie")).toBeNull(); // nothing changed
+      expect(res.status).toBe(200);
+      expect(generate).toHaveBeenCalledTimes(1);
+      expect(res.headers.get("set-cookie")).toBeNull();
     });
 
-    it("blocks without even reading the upload", async () => {
-      const { generate, POST } = setup(goodAnswer);
-
-      // No photo at all: a session that is used up is told so, not "send a photo".
-      const res = await POST(requestWith(undefined, { cookie: "ai_calls=10" }));
-
-      expect(res.status).toBe(429);
-      expect(generate).not.toHaveBeenCalled();
-    });
-
-    it("stops the retry when the first call used the last one allowed", async () => {
-      const { generate, POST } = setup(badAnswer, goodAnswer);
-
-      const res = await POST(requestWith(jpeg(), { cookie: "ai_calls=9" }));
-
-      expect(res.status).toBe(429);
-      expect((await failure(res)).error.code).toBe("limit_reached");
-      expect(generate).toHaveBeenCalledTimes(1); // the second answer was never requested
-      expect(res.headers.get("set-cookie")).toContain("ai_calls=10;");
-    });
-
-    it("uses the limit it is given", async () => {
+    it("answers many requests one after the other", async () => {
       const generate = vi.fn<GenerateFn>().mockResolvedValue(goodAnswer);
-      const POST = createDetectHandler({ generate, getLimit: () => 2 });
+      const POST = createDetectHandler({ generate });
 
-      const res = await POST(requestWith(jpeg(), { cookie: "ai_calls=2" }));
-
-      expect(res.status).toBe(429);
-      expect((await failure(res)).calls).toEqual({ used: 2, limit: 2 });
-      expect(generate).not.toHaveBeenCalled();
+      for (let i = 0; i < 15; i++) expect((await POST(requestWith(jpeg()))).status).toBe(200);
+      expect(generate).toHaveBeenCalledTimes(15);
     });
   });
 
@@ -182,7 +138,6 @@ describe("POST /api/detect", () => {
       expect(res.status).toBe(400);
       expect((await failure(res)).error.code).toBe("invalid_photo");
       expect(generate).not.toHaveBeenCalled();
-      expect(res.headers.get("set-cookie")).toBeNull(); // no call, no count
     });
 
     it("rejects a file type that is not supported", async () => {
@@ -219,7 +174,6 @@ describe("POST /api/detect", () => {
 
       expect(res.status).toBe(400);
       expect(generate).not.toHaveBeenCalled();
-      expect(res.headers.get("set-cookie")).toBeNull();
     });
 
     it("rejects photos that are too large together, even if each is within its limit", async () => {
@@ -257,7 +211,7 @@ describe("POST /api/detect", () => {
   });
 
   describe("when the AI side fails", () => {
-    it("reports an unreadable photo after two invalid answers, and counts both calls", async () => {
+    it("reports an unreadable photo after two invalid answers", async () => {
       const { generate, POST } = setup(badAnswer, badAnswer);
 
       const res = await POST(requestWith(jpeg()));
@@ -268,17 +222,15 @@ describe("POST /api/detect", () => {
           code: "invalid_answer",
           message: "The AI could not read this photo reliably. Please try again.",
         },
-        calls: { used: 2, limit: 10 },
       });
       expect(generate).toHaveBeenCalledTimes(2);
-      expect(res.headers.get("set-cookie")).toContain("ai_calls=2;");
     });
 
-    it("hides the provider's error text from the user, but still counts the call", async () => {
+    it("hides the provider's error text from the user", async () => {
       const generate = vi
         .fn<GenerateFn>()
         .mockRejectedValue(new Error("403 key=SECRET-KEY-123 is not allowed"));
-      const POST = createDetectHandler({ generate, getLimit: () => 10 });
+      const POST = createDetectHandler({ generate });
 
       const res = await POST(requestWith(jpeg()));
       const text = await res.text();
@@ -286,13 +238,12 @@ describe("POST /api/detect", () => {
       expect(res.status).toBe(503);
       expect(text).toContain("ai_unavailable");
       expect(text).not.toContain("SECRET-KEY-123");
-      expect(res.headers.get("set-cookie")).toContain("ai_calls=1;");
       expect(generate).toHaveBeenCalledTimes(1); // call errors are not retried
     });
 
     it("says only that the server is not set up when the API key is missing", async () => {
       const generate = vi.fn<GenerateFn>().mockRejectedValue(new MissingApiKeyError("GEMINI_API_KEY"));
-      const POST = createDetectHandler({ generate, getLimit: () => 10 });
+      const POST = createDetectHandler({ generate });
 
       const res = await POST(requestWith(jpeg()));
       const text = await res.text();
@@ -304,7 +255,7 @@ describe("POST /api/detect", () => {
 
     it("does not give away the name of Claude's key either", async () => {
       const generate = vi.fn<GenerateFn>().mockRejectedValue(new MissingApiKeyError("ANTHROPIC_API_KEY"));
-      const POST = createDetectHandler({ generate, getLimit: () => 10 });
+      const POST = createDetectHandler({ generate });
 
       const res = await POST(requestWith(jpeg()));
       const text = await res.text();

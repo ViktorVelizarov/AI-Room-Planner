@@ -100,7 +100,7 @@ export function RoomPlanner() {
               Room size
             </h2>
             <p className="mt-1 text-sm text-zinc-600 dark:text-zinc-400">
-              Choose the shape of your room and enter its size in metres, so the 3D room matches it.
+              Choose the shape of your room, enter its size in metres and add its doors and windows, so the 3D room and the layouts match it.
             </p>
           </div>
           <RoomSizeForm
